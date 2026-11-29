@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bookflow",
+  "main": "src/index.js",
+  "compatibility_date": "2025-04-01",
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "bookflow",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "preview_database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "vars": {
+    // 首次启动时用该用户名创建管理员；密码请用 `wrangler secret put ADMIN_PASSWORD`
+    // 或本地 .dev.vars 提供。未提供时回退为 admin123，登录后请立即修改。
+    "ADMIN_USERNAME": "admin"
+  }
+}

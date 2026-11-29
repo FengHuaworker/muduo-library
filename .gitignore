@@ -1,0 +1,6 @@
+node_modules/
+.wrangler/
+screenshots/
+.dev.vars
+*.log
+.DS_Store
