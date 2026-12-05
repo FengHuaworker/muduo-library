@@ -1,4 +1,5 @@
 import { app } from './app.js';
+import { runReminders } from './reminders.js';
 import { bumpQuota, ensureDb, getSessionUser, getSettings, quotaInfo } from './store.js';
 import { fail, json, readBody } from './util.js';
 
@@ -6,6 +7,15 @@ const MUTATION = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const OPEN_PATHS = new Set(['/api/site', '/api/auth/login', '/api/auth/logout', '/api/health']);
 
 export default {
+  // 每日到期提醒（wrangler.jsonc 中的 triggers.crons）
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(
+      runReminders(env).catch((error) => {
+        console.error('[bookflow:reminders]', error && error.stack ? error.stack : error);
+      })
+    );
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
 

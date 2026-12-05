@@ -46,7 +46,7 @@ export async function getSettings(env) {
 }
 
 export async function saveSettings(env, patch) {
-  const entries = Object.entries(patch).filter(([key]) => key.startsWith('site.') || key.startsWith('quota.') || key.startsWith('reg.') || key.startsWith('borrow.') || key.startsWith('contribute.') || key === 'categories');
+  const entries = Object.entries(patch).filter(([key]) => key.startsWith('site.') || key.startsWith('quota.') || key.startsWith('reg.') || key.startsWith('borrow.') || key.startsWith('contribute.') || key.startsWith('remind.') || key === 'categories');
   if (!entries.length) return;
   await env.DB.batch(
     entries.map(([key, value]) =>
@@ -123,6 +123,11 @@ export function siteOf(settings) {
     noticeText: settings['site.noticeText'] || '',
     showQuota: bool(settings['site.showQuota'], true),
     allowUserMessage: bool(settings['site.allowUserMessage'], true),
+    darkMode: bool(settings['site.darkMode'], true),
+    remindEnabled: bool(settings['remind.enabled'], true),
+    remindDays: int(settings['remind.days'], 3),
+    remindTitle: settings['remind.title'] || '借阅即将到期',
+    remindOverdueTitle: settings['remind.overdueTitle'] || '借阅已逾期',
     maintenance: bool(settings['site.maintenance'], false),
     maintenanceText: settings['site.maintenanceText'] || '',
     registerOpen: bool(settings['reg.open'], true),

@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const BASE = process.env.BASE || 'http://127.0.0.1:8787';
+const ADMIN_USER = process.env.ADMIN_USER || 'worker';
+const ADMIN_PASS = process.env.ADMIN_PASS || 'admin123';
 const OUT = path.resolve('screenshots');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -43,7 +45,7 @@ try {
   const adminCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const admin = await adminCtx.newPage();
   await watch(admin, 'admin');
-  await login(admin, 'admin', 'admin123');
+  await login(admin, ADMIN_USER, ADMIN_PASS);
   await admin.evaluate(async () => {
     await fetch('/api/admin/demo', { method: 'POST' });
   });
@@ -65,7 +67,19 @@ try {
   await guest.fill('input[name=username]', 'zhouyu');
   await guest.fill('input[name=password]', 'book123456');
   await guest.click('#auth-form button[type=submit]');
-  await guest.waitForSelector('.hero', { timeout: 20000 });
+  const registered = await guest
+    .waitForSelector('.hero', { timeout: 8000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!registered) {
+    // 重复跑脚本时账号已存在，直接登录
+    await guest.click('[data-mode=login]');
+    await guest.waitForTimeout(300);
+    await guest.fill('input[name=username]', 'zhouyu');
+    await guest.fill('input[name=password]', 'book123456');
+    await guest.click('#auth-form button[type=submit]');
+    await guest.waitForSelector('.hero', { timeout: 20000 });
+  }
   await shot(guest, '03-browse-new-user');
 
   /* ------------------- 2. 读者视角 ------------------- */
@@ -76,6 +90,14 @@ try {
   await reader.waitForSelector('.book');
   await reader.waitForTimeout(3000);
   await shot(reader, '04-browse');
+
+  await reader.click('.book');
+  await reader.waitForSelector('.detail-page');
+  await reader.waitForTimeout(700);
+  await shot(reader, '04b-book-detail');
+  await reader.click('.back-link');
+  await reader.waitForSelector('.book');
+  await reader.waitForTimeout(500);
 
   await reader.click('[data-cat="I"]');
   await reader.waitForTimeout(800);
@@ -89,20 +111,45 @@ try {
   await reader.fill('#book-search', '');
   await reader.waitForTimeout(800);
 
-  await reader.click('.book:has-text("时间简史") [data-borrow]');
-  await reader.waitForSelector('.modal');
-  await shot(reader, '07-borrow-modal', { full: false });
-  await reader.click('#borrow-submit');
-  await reader.waitForTimeout(1100);
-  await shot(reader, '08-borrow-submitted');
+  // 借阅一本读者当前没有在借/待审的书，避免重复申请导致弹窗保持打开
+  const borrowable = await reader.evaluate(async () => {
+    const res = await fetch('/api/my/borrows');
+    const data = await res.json().catch(() => ({ list: [] }));
+    const busy = new Set(
+      (data.list || [])
+        .filter((b) => ['pending', 'approved', 'return_pending'].includes(b.status))
+        .map((b) => b.book_id)
+    );
+    const card = Array.from(document.querySelectorAll('.book[data-id]')).find(
+      (el) => !busy.has(Number(el.dataset.id)) && el.querySelector('[data-borrow]:not([disabled])')
+    );
+    return card ? card.dataset.id : null;
+  });
+  if (borrowable) {
+    await reader.click(`.book[data-id="${borrowable}"] [data-borrow]`);
+    await reader.waitForSelector('.modal');
+    await shot(reader, '07-borrow-modal', { full: false });
+    await reader.click('#borrow-submit');
+    await reader.waitForTimeout(1100);
+    await shot(reader, '08-borrow-submitted');
+    // 无论成功与否都确保弹窗已关闭，后续步骤才能继续
+    const stillOpen = await reader.locator('.modal-mask').count();
+    if (stillOpen) {
+      await reader.keyboard.press('Escape');
+      await reader.waitForTimeout(400);
+    }
+  } else {
+    console.log('⚠ 没有可借的书，跳过借阅弹窗截图');
+  }
 
   await reader.click('#contribute-btn');
   await reader.waitForSelector('#contribute-submit');
-  await reader.fill('.modal input[name=title]', '边城');
-  await reader.fill('.modal input[name=author]', '沈从文');
+  // 贡献一本示例库中没有的书，保证「贡献审批」页有待审项（同名同持有人会被自动并入已有书目）
+  await reader.fill('.modal input[name=title]', '围城');
+  await reader.fill('.modal input[name=author]', '钱锺书');
   await reader.selectOption('#contribute-cat', 'I');
   await reader.fill('.modal input[name=copies]', '2');
-  await reader.fill('.modal textarea[name=summary]', '湘西小城的渡口，翠翠与傩送之间未说出口的心事。');
+  await reader.fill('.modal textarea[name=summary]', '方鸿渐与赵辛楣的旅途，幽默又清醒地写尽人生的围城。');
   await shot(reader, '09-contribute-modal', { full: false });
   await reader.click('#contribute-submit');
   await reader.waitForTimeout(1100);
@@ -171,6 +218,32 @@ try {
   await nav(reader, '#/console/borrows', '.table');
   await reader.waitForTimeout(3200);
   await shot(reader, '26-console-borrowing');
+
+  await admin.evaluate(async () => {
+    await fetch('/api/admin/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ 'remind.days': '30' }),
+    });
+  });
+  await reader.reload({ waitUntil: 'networkidle' });
+  await reader.waitForSelector('.table');
+  await reader.waitForTimeout(700);
+  await shot(reader, '26b-console-due');
+  const remind = await admin.evaluate(async () => (await fetch('/api/admin/reminders/run', { method: 'POST' })).json());
+  console.log('  到期提醒接口:', JSON.stringify(remind));
+  await nav(reader, '#/messages', '.msg-layout');
+  await reader.waitForTimeout(600);
+  await shot(reader, '26c-message-reminder');
+  await nav(reader, '#/console/borrows', '.table');
+  await reader.waitForTimeout(500);
+  await admin.evaluate(async () => {
+    await fetch('/api/admin/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ 'remind.days': '3' }),
+    });
+  });
 
   await reader.click('[data-return]');
   await reader.waitForSelector('[data-yes]');
@@ -253,6 +326,27 @@ try {
       body: JSON.stringify({ 'reg.open': '1' }),
     });
   });
+
+  /* ------------------- 5.5 深色模式 ------------------- */
+  const darkCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await darkCtx.addInitScript(() => localStorage.setItem('bf-theme', 'dark'));
+  const dark = await darkCtx.newPage();
+  await watch(dark, 'dark');
+  await dark.goto(`${BASE}/#/login`, { waitUntil: 'networkidle' });
+  await dark.waitForSelector('#auth-form');
+  await dark.waitForTimeout(600);
+  await shot(dark, '37-dark-login');
+  await login(dark, 'suwan', 'book123456');
+  await dark.waitForSelector('.book');
+  await dark.waitForTimeout(1200);
+  await shot(dark, '38-dark-browse');
+  await dark.click('.book');
+  await dark.waitForSelector('.detail-page');
+  await dark.waitForTimeout(700);
+  await shot(dark, '39-dark-detail');
+  await nav(dark, '#/console/borrows', '.table');
+  await dark.waitForTimeout(600);
+  await shot(dark, '40-dark-console');
 
   /* ------------------- 6. 移动端 ------------------- */
   const mobileCtx = await browser.newContext({

@@ -55,6 +55,23 @@ const BORROW_STATUS = {
   cancelled: ['已取消', 'muted'],
 };
 
+// 到期状态：只对「借阅中」的书计算，逾期与临近到期使用不同色调
+function dueInfo(borrow) {
+  if (borrow.status !== 'approved' || !borrow.due_at) return null;
+  const left = Number(borrow.due_at) - Date.now();
+  const days = Math.ceil(left / 86400000);
+  if (left < 0) return { tone: 'danger', text: `逾期 ${Math.floor(-left / 86400000)} 天`, days };
+  if (days <= 0) return { tone: 'warn', text: '今日到期', days: 0 };
+  if (days <= (state.site?.remindDays || 3)) return { tone: 'warn', text: `剩 ${days} 天`, days };
+  return { tone: 'muted', text: `${days} 天后`, days };
+}
+
+function dueChip(borrow) {
+  const info = dueInfo(borrow);
+  if (!info) return '';
+  return `<span class="due-chip due-${info.tone}">${icon('clock', 12)}${info.text}</span>`;
+}
+
 /* ------------------------------ 基础工具 ------------------------------ */
 
 const esc = (value) =>
@@ -85,7 +102,7 @@ const timeAgo = (ts) => {
 const fmtPct = (value) => {
   const p = Number(value) || 0;
   if (p <= 0) return '0';
-  if (p < 0.01) return '<0.01';
+  if (p < 0.1) return '<0.1';
   if (p < 10) return String(Math.round(p * 10) / 10);
   return String(Math.round(p));
 };
@@ -131,9 +148,98 @@ function failToast(error) {
 
 const paint = (html) => {
   app.innerHTML = html;
+  const surface = app.querySelector('.page, .login, .notice-page');
+  if (surface) surface.classList.add('view-enter');
   bindTopbar();
+  applyTheme();
   window.scrollTo({ top: 0, behavior: 'instant' });
+  requestAnimationFrame(() => {
+    rollNumbers(app);
+  });
+  window.Motion?.afterPaint?.();
 };
+
+/* ------------------------------ 主题与动效 ------------------------------ */
+
+const THEME_KEY = 'bf-theme';
+const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const themeAllowed = () => state.site?.darkMode !== false;
+const systemTheme = () => (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+
+function currentTheme() {
+  if (!themeAllowed()) return 'light';
+  const saved = localStorage.getItem(THEME_KEY);
+  return saved === 'dark' || saved === 'light' ? saved : systemTheme();
+}
+
+function applyTheme() {
+  const theme = themeAllowed() ? currentTheme() : 'light';
+  document.documentElement.dataset.theme = theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = theme === 'dark' ? '#151310' : '#f6f2e9';
+}
+
+function themeToggleMarkup(extra = '') {
+  if (!themeAllowed()) return '';
+  const dark = currentTheme() === 'dark';
+  return `<button type="button" class="icon-btn theme-btn ${extra}" data-theme-toggle title="${dark ? '切换到浅色' : '切换到深色'}（快捷键 T）" aria-label="切换深浅色">${
+    dark ? icon('sun', 18) : icon('moon', 18)
+  }</button>`;
+}
+
+function toggleTheme(origin) {
+  const next = currentTheme() === 'dark' ? 'light' : 'dark';
+  localStorage.setItem(THEME_KEY, next);
+  const apply = () => {
+    applyTheme();
+    document.querySelectorAll('[data-theme-toggle]').forEach((btn) => {
+      btn.innerHTML = next === 'dark' ? icon('sun', 18) : icon('moon', 18);
+      btn.title = next === 'dark' ? '切换到浅色' : '切换到深色（快捷键 T）';
+    });
+  };
+  const done = () => toast(next === 'dark' ? '已切换到深色阅读' : '已切换到浅色阅读');
+  // 圆形揭示：以按钮（或屏幕顶部中心）为圆心扩散
+  if (window.Motion) window.Motion.theme(apply, origin).then(done);
+  else {
+    apply();
+    done();
+  }
+}
+
+// 数字滚动：只处理带 data-count 的元素，避免误伤表格里的编号
+function rollNumbers(scope) {
+  if (reduceMotion()) return;
+  scope.querySelectorAll('[data-count]').forEach((el) => {
+    if (el.dataset.rolled === '1') return;
+    el.dataset.rolled = '1';
+    const target = Number(String(el.textContent).replace(/[^\d]/g, '')) || 0;
+    if (!target) return;
+    const suffix = el.dataset.suffix || '';
+    const start = performance.now();
+    const duration = 620 + Math.min(420, target * 4);
+    const tick = (nowTs) => {
+      const p = Math.min(1, (nowTs - start) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      el.textContent = Math.round(target * eased).toLocaleString() + suffix;
+      if (p < 1) requestAnimationFrame(tick);
+    };
+    el.textContent = '0' + suffix;
+    requestAnimationFrame(tick);
+  });
+}
+
+// 额度条：从 0 长到目标宽度，阈值刻度轻微呼吸
+function animateQuota() {
+  document.querySelectorAll('.meter > span').forEach((bar) => {
+    if (!bar.style.width) bar.style.width = '0%';
+  });
+}
+
+// 卡片错峰入场
+function staggerStyle(index, step = 45) {
+  return `style="--i:${index};animation-delay:${Math.min(index * step, 540)}ms"`;
+}
 
 /* -------------------------------- 图标 -------------------------------- */
 
@@ -165,6 +271,10 @@ const ICON_PATHS = {
   send: '<path d="M21 3 3 10.5l7 2.5 2.5 7Z"/><path d="m10 13 5.5-5.5"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
+  sun: '<circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4"/>',
+  moon: '<path d="M20 14.4A8.4 8.4 0 0 1 9.6 4a8.4 8.4 0 1 0 10.4 10.4Z"/>',
+  share: '<circle cx="6" cy="12" r="2.6"/><circle cx="17.5" cy="6" r="2.6"/><circle cx="17.5" cy="18" r="2.6"/><path d="m8.4 10.8 6.8-3.6M8.4 13.2l6.8 3.6"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2.4"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/>',
 };
 
 function icon(name, size = 18) {
@@ -223,13 +333,16 @@ const alive = (my) => my === seq;
 function routeInfo() {
   const raw = (location.hash || '').replace(/^#/, '');
   const segs = raw.split('?')[0].split('/').filter(Boolean);
-  return { page: segs[0] || '', tab: segs[1] || '' };
+  return { page: segs[0] || '', tab: segs[1] || '', id: segs[1] || '' };
 }
 
 const go = (hash) => {
-  if (location.hash === hash) render();
+  if (location.hash === hash) navigate();
   else location.hash = hash;
 };
+
+// 路由切换统一走转场：支持 View Transitions 时用浏览器原生转场，否则直接渲染
+const navigate = () => (window.Motion ? window.Motion.transition(render) : render());
 
 function brandMarkup(size = 'md') {
   const site = state.site;
@@ -265,6 +378,7 @@ function shell(active, inner, opts = {}) {
         }
       </nav>
       <div class="userbox">
+        ${themeToggleMarkup()}
         <button class="user-chip" id="user-chip" aria-haspopup="true">
           <span class="avatar" style="--h:${(me.username || '').length * 47 % 360}">${esc((me.displayName || me.username).slice(0, 1))}</span>
           <span class="user-name">${esc(me.displayName)}</span>
@@ -289,6 +403,7 @@ function shell(active, inner, opts = {}) {
 function bindTopbar() {
   const chip = document.getElementById('user-chip');
   const menu = document.getElementById('user-menu');
+  document.querySelectorAll('[data-theme-toggle]').forEach((btn) => btn.addEventListener('click', () => toggleTheme(btn)));
   if (!chip || !menu) return;
   chip.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -315,7 +430,7 @@ async function render() {
   if (!state.site) return;
   // 每次切页都刷新站点配置与额度状态，避免读到过期的限制状态
   await refreshSite().catch(() => {});
-  const { page, tab } = routeInfo();
+  const { page, tab, id } = routeInfo();
   const loggedIn = !!state.me;
   const isAdmin = loggedIn && state.me.role === 'admin';
 
@@ -329,6 +444,7 @@ async function render() {
   try {
     if (page === 'login') await viewLogin();
     else if (page === 'browse') await viewBrowse();
+    else if (page === 'book') await viewBookDetail(id);
     else if (page === 'messages') await viewMessages();
     else if (page === 'console') {
       if (isAdmin) return go('#/admin/overview');
@@ -425,13 +541,14 @@ async function viewLogin() {
         </div>
         <blockquote class="art-quote">「${quote}」<cite>—— 刘向《说苑》</cite></blockquote>
         <div class="art-stats">
-          <div><b>${state.stats.kinds}</b><span>在架书目</span></div>
-          <div><b>${state.stats.copies}</b><span>可借册数</span></div>
-          <div><b>${state.stats.users}</b><span>社区读者</span></div>
+          <div><b data-count>${state.stats.kinds}</b><span>在架书目</span></div>
+          <div><b data-count>${state.stats.copies}</b><span>可借册数</span></div>
+          <div><b data-count>${state.stats.users}</b><span>社区读者</span></div>
         </div>
       </div>
     </section>
     <section class="login-main">
+      <div class="login-corner">${themeToggleMarkup()}</div>
       <div class="login-card">
         <div class="login-head">
           <h2>${mode === 'register' ? '加入书舍' : '欢迎回来'}</h2>
@@ -442,7 +559,7 @@ async function viewLogin() {
             ? `<div class="banner banner-warn banner-inline">${icon('alert', 16)}<div><b>普通用户操作已暂停</b><p>${esc(quota.warningText)}</p></div></div>`
             : ''
         }
-        <div class="seg" role="tablist">
+        <div class="seg" role="tablist" data-active="${mode}">
           <button class="seg-btn ${mode === 'login' ? 'is-active' : ''}" data-mode="login" type="button">登录</button>
           <button class="seg-btn ${mode === 'register' ? 'is-active' : ''}" data-mode="register" type="button" ${regOpen ? '' : 'disabled'}>注册</button>
         </div>
@@ -471,6 +588,10 @@ async function viewLogin() {
     </section>
   </div>`;
 
+  window.Motion?.afterPaint?.();
+  app.querySelector('.login')?.classList.add('view-enter');
+  app.querySelectorAll('[data-theme-toggle]').forEach((btn) => btn.addEventListener('click', () => toggleTheme(btn)));
+
   app.querySelectorAll('[data-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (btn.disabled) {
@@ -478,7 +599,7 @@ async function viewLogin() {
         return;
       }
       state.loginMode = btn.dataset.mode;
-      render();
+      navigate();
     });
   });
 
@@ -537,9 +658,9 @@ function coverHtml(book, size = '') {
   </div>`;
 }
 
-function bookCard(book) {
+function bookCard(book, index = 0) {
   const cat = catOf(book.category);
-  return `<article class="book" data-id="${book.id}">
+  return `<article class="book" data-id="${book.id}" ${staggerStyle(index)} tabindex="0">
     ${coverHtml(book)}
     <div class="book-body">
       <h3 class="book-title" title="${esc(book.title)}">${esc(book.title)}</h3>
@@ -583,9 +704,9 @@ async function viewBrowse() {
         <p class="hero-sub">${esc(site.noticeText || site.tagline)}</p>
       </div>
       <div class="hero-side">
-        <div class="hero-stat"><b>${state.stats.kinds}</b><span>在架书目</span></div>
-        <div class="hero-stat"><b>${state.stats.copies}</b><span>可借册数</span></div>
-        <div class="hero-stat"><b>${state.stats.borrowing}</b><span>借阅中</span></div>
+        <div class="hero-stat"><b data-count>${state.stats.kinds}</b><span>在架书目</span></div>
+        <div class="hero-stat"><b data-count>${state.stats.copies}</b><span>可借册数</span></div>
+        <div class="hero-stat"><b data-count>${state.stats.borrowing}</b><span>借阅中</span></div>
       </div>
       ${
         showQuota
@@ -639,9 +760,14 @@ async function viewBrowse() {
 
   const updateNote = () => {
     const cat = state.filters.cat ? catOf(state.filters.cat) : null;
+    const compact = window.matchMedia('(max-width: 760px)').matches;
     note.innerHTML = cat
       ? `<b>${cat.code} ${esc(cat.name)}</b><span>${esc(cat.desc)}</span>`
-      : `<span class="muted">按《中国图书馆分类法》22 个基本大类筛选：A 马列 · B 哲学 · C 社科 · D 政法 · E 军事 · F 经济 · G 文教 · H 语言 · I 文学 · J 艺术 · K 史地 · N 自科 · O 数理 · P 天文 · Q 生物 · R 医药 · S 农业 · T 工业 · U 交通 · V 航空 · X 环境 · Z 综合</span>`;
+      : `<span class="muted">${
+          compact
+            ? '按《中图法》22 个基本大类筛选，左右滑动查看全部类别。'
+            : '按《中国图书馆分类法》22 个基本大类筛选：A 马列 · B 哲学 · C 社科 · D 政法 · E 军事 · F 经济 · G 文教 · H 语言 · I 文学 · J 艺术 · K 史地 · N 自科 · O 数理 · P 天文 · Q 生物 · R 医药 · S 农业 · T 工业 · U 交通 · V 航空 · X 环境 · Z 综合'
+        }</span>`;
   };
   updateNote();
 
@@ -656,10 +782,12 @@ async function viewBrowse() {
     try {
       const data = await api(`/api/books?${params}`);
       state.books = data;
+      const before = append ? grid.querySelectorAll('.book').length : 0;
+      const cards = data.list.map((book, i) => bookCard(book, before + i)).join('');
       const html = data.list.length
-        ? data.list.map(bookCard).join('')
+        ? cards
         : `<div class="empty">${icon('book', 32)}<h3>还没有找到书</h3><p>换个关键词，或者由你来贡献第一本。</p><button class="btn primary" data-empty-contribute>贡献图书</button></div>`;
-      if (append) grid.insertAdjacentHTML('beforeend', data.list.map(bookCard).join(''));
+      if (append) grid.insertAdjacentHTML('beforeend', cards);
       else grid.innerHTML = html;
 
       const loaded = append ? grid.querySelectorAll('.book').length : data.list.length;
@@ -723,7 +851,14 @@ async function viewBrowse() {
       if (!admin && quota.restricted) return toast('站点额度受限，借阅申请已暂停', 'warn');
       return openBorrowModal(book);
     }
-    openBookDetail(book);
+    go(`#/book/${book.id}`);
+  });
+  grid.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const card = e.target.closest('.book[data-id]');
+    if (!card) return;
+    e.preventDefault();
+    go(`#/book/${card.dataset.id}`);
   });
 }
 
@@ -780,31 +915,182 @@ function openBorrowModal(book) {
 }
 
 function openBookDetail(book) {
+  go(`#/book/${book.id}`);
+}
+
+/* ------------------------------- 图书详情页 ------------------------------- */
+
+async function viewBookDetail(id) {
+  const my = begin();
+  let data;
+  try {
+    data = await api(`/api/books/${id}`);
+  } catch (error) {
+    if (!alive(my)) return;
+    if (error?.status === 404) {
+      paint(
+        shell(
+          'browse',
+          `<div class="empty" style="margin-top: 48px">${icon('book', 32)}<h3>这本书不在架上</h3><p>可能已被下架或删除，去书库看看别的。</p><a class="btn primary" href="#/browse">返回借阅台</a></div>`
+        )
+      );
+      return;
+    }
+    throw error;
+  }
+  if (!alive(my)) return;
+  const { book, related = [], sameCategory = [] } = data;
   const cat = catOf(book.category);
-  const m = openModal({
-    title: '图书详情',
-    body: `<div class="modal-book">
-        ${coverHtml(book, 'sm')}
-        <div>
-          <h4>${esc(book.title)}</h4>
-          <p>${esc(book.author)}</p>
-          <p class="muted">${esc(cat.code)} ${esc(cat.name)}</p>
+  const admin = state.me.role === 'admin';
+  const restricted = !admin && (state.quota?.restricted || state.quota?.exhausted);
+
+  const relatedRows = related.length
+    ? `<div class="related-list">${related
+        .map(
+          (r) => `<a class="related-row" href="#/book/${r.id}">
+            <span class="related-badge">${icon('book', 15)}</span>
+            <span class="related-main"><b>${esc(r.holder_name)}</b><small>共 ${r.total_copies} 册 · 可借 ${r.available_copies} 册</small></span>
+            <span class="related-go">${r.available_copies > 0 ? '可借' : '已借完'}${icon('chevronRight', 14)}</span>
+          </a>`
+        )
+        .join('')}</div>`
+    : `<p class="muted">暂无其他持有人收录这本书。</p>`;
+
+  const sameCards = sameCategory.length
+    ? `<div class="grid grid-tight">${sameCategory.map((b, i) => bookCard(b, i)).join('')}</div>`
+    : '';
+
+  if (!alive(my)) return;
+  paint(
+    shell(
+      'browse',
+      `<div class="detail-page">
+        <nav class="detail-crumb">
+          <a class="back-link" href="#/browse">${icon('arrowLeft', 16)} 借阅台</a>
+          <span class="crumb-sep">/</span>
+          <span class="crumb-current" title="${esc(book.title)}">${esc(book.title)}</span>
+          <span class="crumbs-grow"></span>
+          <button class="btn ghost btn-sm" id="share-book">${icon('share', 15)} 分享</button>
+          <button class="btn ghost btn-sm" id="copy-link">${icon('copy', 15)} 复制链接</button>
+        </nav>
+
+        <div class="detail-grid">
+          <aside class="detail-side">
+            <div class="detail-cover">${coverHtml(book)}</div>
+            <section class="panel detail-owner">
+              <p class="eyebrow">持有人</p>
+              <div class="owner-row">
+                <span class="avatar avatar-lg" style="--h:${(book.holder_name || '').length * 47 % 360}">${esc(
+                  (book.holder_name || '?').slice(0, 1)
+                )}</span>
+                <div><b>${esc(book.holder_name)}</b><small>共 ${book.total_copies} 册 · 可借 ${book.available_copies} 册</small></div>
+              </div>
+            </section>
+            <dl class="detail-facts">
+              <div><dt>图书分类</dt><dd>${esc(book.category)} · ${esc(SHORT_CAT[book.category] || cat.name)}</dd></div>
+              <div><dt>同名书目</dt><dd>${book.title_group > 1 ? `${book.title_group} 处` : '仅此一处'}</dd></div>
+              <div><dt>上架时间</dt><dd>${fullDate(book.created_at)}</dd></div>
+              <div><dt>最近更新</dt><dd>${fullDate(book.updated_at)}</dd></div>
+            </dl>
+          </aside>
+
+          <article class="detail-main">
+            <div class="detail-tags">
+              <span class="tag" title="${esc(cat.name)}">${esc(book.category)} · ${esc(cat.name)}</span>
+              <span class="status ${book.available_copies > 0 ? 'st-ok' : 'st-warn'}">${
+                book.available_copies > 0 ? `可借 ${book.available_copies} 册` : '已全部借出'
+              }</span>
+            </div>
+            <h1 class="detail-title">${esc(book.title)}</h1>
+            <p class="detail-author">${esc(book.author)}</p>
+
+            <div class="detail-cta">
+              <button class="btn primary btn-lg" id="detail-borrow" ${book.available_copies > 0 ? '' : 'disabled'}>
+                ${icon('book', 17)} ${book.available_copies > 0 ? '申请借阅' : '暂无可借'}
+              </button>
+              <span class="muted detail-cta-note">${
+                restricted ? '当前站点额度受限，普通用户暂不可借阅' : '借阅需管理员审批，结果会通过站内信通知'
+              }</span>
+            </div>
+
+            <section class="panel detail-block">
+              <div class="panel-head"><h3>内容简介</h3><p>由贡献者填写</p></div>
+              <p class="detail-prose">${book.summary ? esc(book.summary) : '<span class="muted">这本书还没有简介，欢迎借阅后在站内信里和管理员聊聊它。</span>'}</p>
+            </section>
+
+            <section class="panel detail-block">
+              <div class="panel-head"><h3>分类说明</h3><p>《中国图书馆分类法》第 ${esc(book.category)} 大类</p></div>
+              <div class="detail-cat">
+                <span class="cat-code" style="--c1:${(CAT_COLORS[book.category] || CAT_COLORS.Z)[0]}">${esc(book.category)}</span>
+                <div><b>${esc(cat.name)}</b><p>${esc(cat.desc || '暂无分类说明')}</p></div>
+              </div>
+            </section>
+
+            <section class="detail-block detail-related">
+              <div class="panel-head"><h3>同名书目</h3><p>同一本书的其他持有人，可就近借阅</p></div>
+              ${relatedRows}
+            </section>
+
+            ${sameCards ? `<section class="detail-block detail-more"><div class="panel-head"><h3>同类推荐</h3><p>${esc(cat.name)}</p></div>${sameCards}</section>` : ''}
+          </article>
         </div>
-      </div>
-      <dl class="detail-list">
-        <div><dt>持有人</dt><dd>${esc(book.holder_name)}</dd></div>
-        <div><dt>馆藏</dt><dd>共 ${book.total_copies} 册 · 可借 ${book.available_copies} 册</dd></div>
-        <div><dt>上架时间</dt><dd>${dateTime(book.created_at)}</dd></div>
-        <div><dt>分类说明</dt><dd>${esc(cat.desc)}</dd></div>
-      </dl>
-      ${book.summary ? `<p class="summary">${esc(book.summary)}</p>` : ''}`,
-    footer: `<button class="btn ghost" data-close>关闭</button>${
-      book.available_copies > 0 ? `<button class="btn primary" id="detail-borrow">申请借阅</button>` : ''
-    }`,
+      </div>`,
+      { wide: true }
+    )
+  );
+
+  document.title = `${book.title} · ${state.site.name}`;
+
+  const copy = async () => {
+    const url = `${location.origin}${location.pathname}#/book/${book.id}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast('链接已复制，可以分享给其他读者');
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = url;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        toast('链接已复制');
+      } catch {
+        toast(url, 'warn');
+      }
+      ta.remove();
+    }
+  };
+
+  document.getElementById('copy-link')?.addEventListener('click', copy);
+  document.getElementById('share-book')?.addEventListener('click', async () => {
+    const url = `${location.origin}${location.pathname}#/book/${book.id}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: `${book.title} · ${state.site.name}`, text: `《${book.title}》${book.author}`, url });
+        return;
+      } catch {
+        /* 用户取消时退回复制 */
+      }
+    }
+    copy();
   });
-  m.root.querySelector('#detail-borrow')?.addEventListener('click', () => {
-    m.close();
+  document.getElementById('detail-borrow')?.addEventListener('click', () => {
+    if (restricted) return toast('站点额度受限，借阅申请已暂停', 'warn');
     openBorrowModal(book);
+  });
+
+  app.querySelector('.detail-page')?.addEventListener('click', (e) => {
+    const card = e.target.closest('.book[data-id]');
+    if (!card) return;
+    const target = sameCategory.find((b) => String(b.id) === card.dataset.id);
+    if (e.target.closest('[data-borrow]')) {
+      if (restricted) return toast('站点额度受限，借阅申请已暂停', 'warn');
+      if (target) openBorrowModal(target);
+      return;
+    }
+    go(`#/book/${card.dataset.id}`);
   });
 }
 
@@ -1033,6 +1319,13 @@ async function viewConsole(tab) {
   const books = booksData.list || [];
   const borrows = borrowsData.list || [];
   const activeTab = tab === 'borrows' ? 'borrows' : 'mine';
+  const remindDays = state.site?.remindDays || 3;
+  const activeCount = borrows.filter((b) => b.status === 'approved').length;
+  const dueCount = borrows.filter((b) => {
+    const info = dueInfo(b);
+    return !!info && info.days <= remindDays;
+  }).length;
+  const waitingReturn = borrows.filter((b) => b.status === 'return_pending').length;
 
   const booksTable = books.length
     ? `<div class="table-wrap"><table class="table">
@@ -1075,7 +1368,7 @@ async function viewConsole(tab) {
               <td>${b.quantity} 册</td>
               <td><span class="status st-${tone}">${label}</span></td>
               <td>${fullDate(b.created_at)}</td>
-              <td>${b.due_at ? fullDate(b.due_at) : '—'}</td>
+              <td>${b.due_at ? `${fullDate(b.due_at)} ${dueChip(b)}` : '—'}</td>
               <td class="ta-r row-actions">
                 ${b.status === 'pending' ? `<button class="link danger" data-cancel="${b.id}">撤销申请</button>` : ''}
                 ${b.status === 'approved' ? `<button class="link" data-return="${b.id}">申请归还</button>` : ''}
@@ -1096,6 +1389,16 @@ async function viewConsole(tab) {
           <p class="page-sub">普通用户可以管理自己贡献的图书，并查看借阅记录、提交归还申请。</p>
         </div>
         <div class="head-actions"><button class="btn primary" id="console-contribute">${icon('plus', 16)} 贡献图书</button></div>
+      </div>
+      <div class="mini-stats">
+        <div class="mini-stat"><b data-count>${activeCount}</b><span>借阅中</span></div>
+        <div class="mini-stat ${dueCount ? 'is-warn' : ''}"><b data-count>${dueCount}</b><span>临近 / 已过到期</span></div>
+        <div class="mini-stat"><b data-count>${waitingReturn}</b><span>待确认归还</span></div>
+        <p class="mini-note">${
+          dueCount
+            ? `有 ${dueCount} 本已进入到期提醒期（剩余 ${remindDays} 天内或已逾期），请尽快提交归还申请。`
+            : `借阅到期前 ${remindDays} 天会通过站内信提醒你。`
+        }</p>
       </div>
       <div class="tabs">
         <button class="tab-btn ${activeTab === 'mine' ? 'is-active' : ''}" data-tab="mine">我贡献的图书 <span>${books.length}</span></button>
@@ -1492,7 +1795,7 @@ async function renderAdminTab(tab) {
                       <td>${b.quantity} 册</td>
                       <td><span class="status st-${tone}">${label}</span></td>
                       <td>${dateTime(b.created_at)}</td>
-                      <td>${b.due_at ? fullDate(b.due_at) : '—'}</td>
+                      <td>${b.due_at ? `${fullDate(b.due_at)} ${dueChip(b)}` : '—'}</td>
                       <td class="ta-r row-actions">
                         ${b.status === 'pending' ? `<button class="link" data-borrow-review="${b.id}" data-approve="1">批准</button><button class="link danger" data-borrow-review="${b.id}" data-approve="0">驳回</button>` : ''}
                         ${b.status === 'return_pending' || b.status === 'approved' ? `<button class="link" data-confirm-return="${b.id}">确认归还</button>` : ''}
@@ -1666,6 +1969,7 @@ async function renderAdminTab(tab) {
           <div class="switch-list">
             ${switchRow('site.showQuota', '向读者展示额度进度', '在借阅页展示站点操作额度使用百分比', site.showQuota)}
             ${switchRow('site.allowUserMessage', '允许读者给管理员发站内信', '关闭后读者只能接收系统通知', site.allowUserMessage)}
+            ${switchRow('site.darkMode', '允许深色阅读模式', '读者可在右上角切换浅色 / 深色，默认跟随系统', site.darkMode)}
             ${switchRow('site.maintenance', '维护模式', '开启后除管理员外全站显示维护公告', site.maintenance)}
             ${switchRow('contribute.autoApprove', '贡献免审批', '开启后读者贡献的图书直接上架，无需管理员审核', site.autoApprove)}
           </div>
@@ -1678,6 +1982,19 @@ async function renderAdminTab(tab) {
             <label class="field"><span>单次最多借阅册数</span><input type="number" name="borrow.maxCopies" min="1" max="20" value="${site.maxCopies}" /></label>
             <label class="field"><span>借阅期限（天，0 为不限）</span><input type="number" name="borrow.days" min="0" max="365" value="${site.borrowDays}" /></label>
           </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><h3>到期提醒</h3><p>每天 09:00 自动检查，通过站内信提醒读者；同一笔借阅只提醒一次</p></div>
+          <div class="switch-list">
+            ${switchRow('remind.enabled', '启用到期提醒', '关闭后定时任务不再发送提醒', site.remindEnabled)}
+          </div>
+          <div class="form-grid">
+            <label class="field"><span>提前提醒天数</span><input type="number" name="remind.days" min="1" max="30" value="${site.remindDays}" /></label>
+            <label class="field"><span>即将到期标题</span><input name="remind.title" value="${esc(site.remindTitle)}" maxlength="40" /></label>
+          </div>
+          <label class="field"><span>逾期标题</span><input name="remind.overdueTitle" value="${esc(site.remindOverdueTitle)}" maxlength="40" /></label>
+          <button type="button" class="btn ghost btn-sm" id="run-reminders">${icon('refresh', 14)} 立即检查并发送</button>
         </section>
 
         <div class="save-bar"><button class="btn primary btn-lg" type="submit">保存设置</button><span class="muted">改动会写入数据库并立即生效</span></div>
@@ -1709,6 +2026,26 @@ async function renderAdminTab(tab) {
     });
     hex.addEventListener('input', () => {
       if (/^#[0-9a-fA-F]{6}$/.test(hex.value)) color.value = hex.value;
+    });
+
+    main.querySelector('#run-reminders')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = '检查中…';
+      try {
+        const result = await api('/api/admin/reminders/run', { method: 'POST' });
+        toast(
+          result.sent
+            ? `已发送 ${result.sent} 条提醒（临近 ${result.dueSoon || 0} · 逾期 ${result.overdue || 0}）`
+            : '没有需要提醒的借阅'
+        );
+        await refreshMe().catch(() => {});
+      } catch (error) {
+        failToast(error);
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = `${icon('refresh', 14)} 立即检查并发送`;
+      }
     });
 
     main.querySelector('#settings-form').addEventListener('submit', async (e) => {
@@ -2084,19 +2421,37 @@ function openModal({ title, subtitle = '', body = '', footer = '', size = '' }) 
     </div>
   </div>`;
   document.body.classList.add('modal-open');
-  const close = () => {
+  const mask = root.querySelector('[data-mask]');
+  requestAnimationFrame(() => mask.classList.add('is-open'));
+
+  let closing = false;
+  const cleanup = () => {
+    document.removeEventListener('keydown', onKey);
+    // 若已有新的弹窗接管了 modal-root，则不要清空它
+    if (!root.contains(mask)) return;
     root.innerHTML = '';
     document.body.classList.remove('modal-open');
-    document.removeEventListener('keydown', onKey);
+  };
+  const close = () => {
+    if (closing) return;
+    closing = true;
+    if (reduceMotion()) return cleanup();
+    mask.classList.add('is-closing');
+    setTimeout(cleanup, 200);
   };
   const onKey = (e) => {
     if (e.key === 'Escape') close();
   };
   document.addEventListener('keydown', onKey);
   root.querySelector('[data-close]').addEventListener('click', close);
-  root.querySelector('[data-mask]').addEventListener('mousedown', (e) => {
+  mask.addEventListener('mousedown', (e) => {
     if (e.target === e.currentTarget) close();
   });
+  // 打开后把焦点交给第一个可输入元素，键盘操作更顺手
+  setTimeout(() => {
+    const field = root.querySelector('.modal-body input:not([disabled]), .modal-body textarea, .modal-body select');
+    if (field) field.focus({ preventScroll: true });
+  }, 90);
   return { root, close };
 }
 
@@ -2121,10 +2476,21 @@ function confirmDialog({ title, text, confirmText = '确定', danger = false }) 
 /* ------------------------------- 启动 ------------------------------- */
 
 async function boot() {
+  applyTheme();
   document.addEventListener('click', async (event) => {
     if (!event.target.closest('#notice-logout')) return;
     await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
     location.reload();
+  });
+  // 快捷键：T 切换深浅色（不在输入框内时生效）
+  document.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() !== 't' || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (!themeAllowed() || !state.site) return;
+    toggleTheme();
+  });
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (!localStorage.getItem(THEME_KEY) && state.site) applyTheme();
   });
   try {
     await refreshSite();
@@ -2134,7 +2500,8 @@ async function boot() {
   }
   await refreshMe().catch(() => {});
   applyBranding();
-  window.addEventListener('hashchange', render);
+  applyTheme();
+  window.addEventListener('hashchange', navigate);
   await render();
 }
 

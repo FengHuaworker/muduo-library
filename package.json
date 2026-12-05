@@ -10,7 +10,8 @@
     "deploy": "wrangler deploy",
     "db:init": "wrangler d1 execute bookflow --remote --file=./schema.sql -y",
     "db:init:local": "wrangler d1 execute bookflow --local --file=./schema.sql -y",
-    "shot": "node scripts/screenshot.mjs"
+    "shot": "node scripts/screenshot.mjs",
+    "motion": "node scripts/motiontest.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.65.1",

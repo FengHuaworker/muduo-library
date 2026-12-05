@@ -1,4 +1,5 @@
 import { hashPassword } from '../password.js';
+import { runReminders } from '../reminders.js';
 import { addLog, categoriesOf, notify, quotaInfo, resetQuota, saveSettings } from '../store.js';
 import { bool, clamp, fail, int, now, str, titleKey } from '../util.js';
 
@@ -358,6 +359,7 @@ export function register(reg) {
     }
     if (patch['borrow.maxCopies'] !== undefined) patch['borrow.maxCopies'] = String(clamp(int(patch['borrow.maxCopies'], 3), 1, 20));
     if (patch['borrow.days'] !== undefined) patch['borrow.days'] = String(clamp(int(patch['borrow.days'], 30), 0, 365));
+    if (patch['remind.days'] !== undefined) patch['remind.days'] = String(clamp(int(patch['remind.days'], 3), 1, 30));
     if (patch['site.accent'] !== undefined && !/^#[0-9a-fA-F]{6}$/.test(String(patch['site.accent']))) {
       return fail('主题色需为 #RRGGBB 格式');
     }
@@ -381,6 +383,7 @@ export function register(reg) {
         k.startsWith('reg.') ||
         k.startsWith('borrow.') ||
         k.startsWith('contribute.') ||
+        k.startsWith('remind.') ||
         k === 'categories'
     );
     if (!allowed.length) return fail('没有可保存的设置项');
@@ -399,6 +402,13 @@ export function register(reg) {
     await resetQuota(env);
     await addLog(env, actor, '重置额度', '已用额度归零');
     return { ok: true };
+  });
+
+  // 立即执行一次到期提醒检查（与每日定时任务同一逻辑，便于验证与补发）
+  reg.post('/api/admin/reminders/run', { role: 'admin' }, async ({ env, user: actor }) => {
+    const result = await runReminders(env, { force: true });
+    await addLog(env, actor, '手动检查到期', `本次发送 ${result.sent || 0} 条提醒`);
+    return result;
   });
 
   reg.post('/api/admin/broadcast', { role: 'admin' }, async ({ env, body, user: actor }) => {

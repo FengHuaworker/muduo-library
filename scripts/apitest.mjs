@@ -1,4 +1,6 @@
 const BASE = process.env.BASE || 'http://127.0.0.1:8787';
+const ADMIN_USER = process.env.ADMIN_USER || 'worker';
+const ADMIN_PASS = process.env.ADMIN_PASS || 'admin123';
 let pass = 0;
 let fail = 0;
 
@@ -35,7 +37,7 @@ async function call(cookie, path, { method = 'GET', body } = {}) {
   return { status: res.status, data };
 }
 
-const admin = await login('admin', 'admin123');
+const admin = await login(ADMIN_USER, ADMIN_PASS);
 const suwan = await login('suwan', 'book123456');
 const anon = { cookie: '' };
 
@@ -139,13 +141,38 @@ check('管理员确认归还', adminReturn.status === 200);
 const stock2 = (await call(suwan.cookie, '/api/books?q=乡土中国')).data.list[0];
 check('归还后库存恢复', stock2.available_copies === borrowTarget.available_copies, `${stock2.available_copies}`);
 
-console.log('\n[7] 管理员自保护');
+console.log('\n[7] 详情页与到期提醒');
+const detail = await call(suwan.cookie, `/api/books/${borrowTarget.id}`);
+check(
+  '详情接口返回同书目与同类推荐',
+  detail.status === 200 && Array.isArray(detail.data.related) && Array.isArray(detail.data.sameCategory)
+);
+const d2 = await call(suwan.cookie, '/api/borrows', { method: 'POST', body: { bookId: borrowTarget.id, quantity: 1 } });
+await call(admin.cookie, `/api/admin/borrows/${d2.data.id}/review`, { method: 'POST', body: { approve: true, days: 1 } });
+await call(admin.cookie, '/api/admin/settings', { method: 'PUT', body: { 'remind.days': '3' } });
+const run1 = await call(admin.cookie, '/api/admin/reminders/run', { method: 'POST' });
+check('到期提醒可手动触发并发送', run1.status === 200 && run1.data.sent >= 1, JSON.stringify(run1.data));
+const run2 = await call(admin.cookie, '/api/admin/reminders/run', { method: 'POST' });
+check('同一笔借阅不会重复提醒', run2.data.sent === 0, `${run2.data.sent}`);
+const inbox = await call(suwan.cookie, '/api/messages');
+check('读者收到到期提醒站内信', (inbox.data.list || []).some((m) => String(m.title).includes('到期')));
+await call(suwan.cookie, `/api/borrows/${d2.data.id}/return`, { method: 'POST' });
+await call(admin.cookie, `/api/admin/borrows/${d2.data.id}/return`, { method: 'POST' });
+
+await call(admin.cookie, '/api/admin/settings', { method: 'PUT', body: { 'site.darkMode': '0' } });
+let siteDark = await call(admin.cookie, '/api/site');
+check('深色模式可被管理员关闭', siteDark.data.site.darkMode === false);
+await call(admin.cookie, '/api/admin/settings', { method: 'PUT', body: { 'site.darkMode': '1' } });
+siteDark = await call(admin.cookie, '/api/site');
+check('深色模式可重新开启', siteDark.data.site.darkMode === true);
+
+console.log('\n[8] 管理员自保护');
 const selfDelete = await call(admin.cookie, '/api/admin/users/1', { method: 'DELETE' });
 check('不能删除当前登录管理员', selfDelete.status === 400, `${selfDelete.status}`);
 const selfDemote = await call(admin.cookie, '/api/admin/users/1', { method: 'PATCH', body: { role: 'user' } });
 check('不能降级当前登录管理员', selfDemote.status === 400, `${selfDemote.status}`);
 
-console.log('\n[8] 清理测试数据');
+console.log('\n[9] 清理测试数据');
 const allBooks = await call(admin.cookie, '/api/admin/books?status=all&q=测试书');
 for (const b of allBooks.data.list || []) {
   await call(admin.cookie, `/api/admin/books/${b.id}`, { method: 'DELETE' });

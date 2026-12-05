@@ -49,7 +49,26 @@ export function register(reg) {
       .bind(int(params.id))
       .first();
     if (!book) return fail('图书不存在或已下架', 404);
-    return { book };
+
+    // 同名书目（同一本书的不同持有人）与同类推荐，供详情页展示
+    const related = await env.DB.prepare(
+      `SELECT id, holder_name, total_copies, available_copies FROM books
+        WHERE title_key = ? AND id <> ? AND status = 'approved' ORDER BY available_copies DESC LIMIT 8`
+    )
+      .bind(book.title_key, book.id)
+      .all();
+    const sameCategory = await env.DB.prepare(
+      `SELECT id, title, author, category, holder_name, total_copies, available_copies FROM books
+        WHERE category = ? AND id <> ? AND status = 'approved' ORDER BY available_copies DESC, created_at DESC LIMIT 4`
+    )
+      .bind(book.category, book.id)
+      .all();
+
+    return {
+      book,
+      related: related.results || [],
+      sameCategory: sameCategory.results || [],
+    };
   });
 
   // 普通用户贡献图书

@@ -15,13 +15,23 @@
     {
       "binding": "DB",
       "database_name": "bookflow",
-      "database_id": "00000000-0000-0000-0000-000000000000",
-      "preview_database_id": "00000000-0000-0000-0000-000000000000"
+      "database_id": "1649a17d-6fd7-4941-9a34-2e07459f4f3b",
+      "preview_database_id": "1649a17d-6fd7-4941-9a34-2e07459f4f3b"
     }
   ],
+  "routes": [
+    {
+      "pattern": "muduo.workerzone.top",
+      "custom_domain": true
+    }
+  ],
+  "triggers": {
+    // 每天 UTC 01:00（北京时间 09:00）检查借阅到期情况并发送站内信提醒
+    "crons": ["0 1 * * *"]
+  },
   "vars": {
     // 首次启动时用该用户名创建管理员；密码请用 `wrangler secret put ADMIN_PASSWORD`
     // 或本地 .dev.vars 提供。未提供时回退为 admin123，登录后请立即修改。
-    "ADMIN_USERNAME": "admin"
+    "ADMIN_USERNAME": "worker"
   }
 }

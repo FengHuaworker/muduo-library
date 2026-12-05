@@ -1,0 +1,469 @@
+/* ==========================================================================
+   木铎书舍 · 动效层（motion.js）
+   纯表现层：不参与任何业务逻辑，全部通过事件委托与 paint 后的钩子工作。
+   对外只暴露三个入口：Motion.transition / Motion.theme / Motion.afterPaint。
+   ========================================================================== */
+
+(() => {
+  const mqReduce = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const reduce = () => mqReduce.matches;
+  const fine = () => window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  /* ------------------------------ 一次性氛围层 ------------------------------ */
+
+  function mountAmbient() {
+    if (reduce() || $('.m-ambient')) return;
+    const ambient = document.createElement('div');
+    ambient.className = 'm-ambient';
+    ambient.setAttribute('aria-hidden', 'true');
+    ambient.innerHTML = '<i></i><i></i><i></i>';
+    const grain = document.createElement('div');
+    grain.className = 'm-grain';
+    grain.setAttribute('aria-hidden', 'true');
+    document.body.prepend(grain, ambient);
+  }
+
+  /* ------------------------------ 顶栏滚动态 ------------------------------ */
+
+  function syncTopbar() {
+    const bar = $('.topbar');
+    if (bar) bar.classList.toggle('is-scrolled', window.scrollY > 6);
+  }
+  window.addEventListener('scroll', syncTopbar, { passive: true });
+
+  /* ------------------------------ 导航下划线 ------------------------------ */
+
+  function mountNavIndicator() {
+    const nav = $('.topbar .nav');
+    if (!nav) return;
+    let ind = $('.m-nav-ind', nav);
+    if (!ind) {
+      ind = document.createElement('span');
+      ind.className = 'm-nav-ind';
+      ind.setAttribute('aria-hidden', 'true');
+      nav.appendChild(ind);
+    }
+    const place = (el) => {
+      if (!el) return ind.classList.remove('is-on');
+      ind.style.width = `${el.offsetWidth - 26}px`;
+      ind.style.transform = `translateX(${el.offsetLeft + 13}px)`;
+      ind.classList.add('is-on');
+    };
+    const active = () => $('.nav-link.is-active', nav);
+    place(active());
+    if (nav.dataset.mNav === '1') return;
+    nav.dataset.mNav = '1';
+    nav.addEventListener('pointerover', (e) => {
+      const link = e.target.closest('.nav-link');
+      if (link) place(link);
+    });
+    nav.addEventListener('pointerleave', () => place(active()));
+  }
+
+  /* ------------------------------ 涟漪 ------------------------------ */
+
+  const RIPPLE_HOST =
+    '.btn, .chip, .nav-link, .tab-btn, .side-link, .icon-btn, .user-chip, .seg-btn';
+
+  document.addEventListener('pointerdown', (e) => {
+    if (reduce()) return;
+    const host = e.target.closest(RIPPLE_HOST);
+    if (!host || host.disabled) return;
+    const rect = host.getBoundingClientRect();
+    const size = Math.max(rect.width, rect.height) * 2.2;
+    const ripple = document.createElement('span');
+    ripple.className = 'm-ripple';
+    ripple.style.width = ripple.style.height = `${size}px`;
+    ripple.style.left = `${e.clientX - rect.left}px`;
+    ripple.style.top = `${e.clientY - rect.top}px`;
+    host.appendChild(ripple);
+    ripple.addEventListener('animationend', () => ripple.remove(), { once: true });
+    setTimeout(() => ripple.remove(), 900);
+  });
+
+  /* ------------------------------ 卡片 3D + 聚光 ------------------------------ */
+
+  let tiltRaf = 0;
+  let tiltTarget = null;
+
+  function applyTilt() {
+    tiltRaf = 0;
+    const el = tiltTarget;
+    if (!el || !el.isConnected) return;
+    const rect = el.getBoundingClientRect();
+    const px = (lastPointer.x - rect.left) / rect.width;
+    const py = (lastPointer.y - rect.top) / rect.height;
+    const rx = (0.5 - py) * 9;
+    const ry = (px - 0.5) * 11;
+    el.style.setProperty('--rx', `${rx.toFixed(2)}deg`);
+    el.style.setProperty('--ry', `${ry.toFixed(2)}deg`);
+    el.style.setProperty('--mx', `${(px * 100).toFixed(1)}%`);
+    el.style.setProperty('--my', `${(py * 100).toFixed(1)}%`);
+  }
+
+  const lastPointer = { x: 0, y: 0 };
+
+  document.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') return;
+    lastPointer.x = e.clientX;
+    lastPointer.y = e.clientY;
+
+    // 面板聚光（轻量，任何指针设备都只更新 CSS 变量）
+    const panel = e.target.closest('.panel');
+    if (panel) {
+      const r = panel.getBoundingClientRect();
+      panel.style.setProperty('--mx', `${e.clientX - r.left}px`);
+      panel.style.setProperty('--my', `${e.clientY - r.top}px`);
+    }
+
+    if (reduce() || !fine()) return;
+
+    // 磁吸按钮
+    const btn = e.target.closest('.btn.primary');
+    if (btn) {
+      const r = btn.getBoundingClientRect();
+      const dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
+      const dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
+      btn.style.setProperty('--bx', `${(dx * 4).toFixed(2)}px`);
+      btn.style.setProperty('--by', `${(dy * 3).toFixed(2)}px`);
+    }
+
+    // 图书卡片 3D
+    const card = e.target.closest('.book');
+    if (card !== tiltTarget) {
+      if (tiltTarget) releaseTilt(tiltTarget);
+      tiltTarget = card;
+      if (card) card.classList.add('is-tilting');
+    }
+    if (card && !tiltRaf) tiltRaf = requestAnimationFrame(applyTilt);
+  });
+
+  function releaseTilt(card) {
+    card.classList.remove('is-tilting');
+    card.style.setProperty('--rx', '0deg');
+    card.style.setProperty('--ry', '0deg');
+  }
+
+  document.addEventListener(
+    'pointerout',
+    (e) => {
+      const btn = e.target.closest?.('.btn.primary');
+      if (btn && !btn.contains(e.relatedTarget)) {
+        btn.style.setProperty('--bx', '0px');
+        btn.style.setProperty('--by', '0px');
+      }
+      const card = e.target.closest?.('.book');
+      if (card && !card.contains(e.relatedTarget) && card === tiltTarget) {
+        releaseTilt(card);
+        tiltTarget = null;
+      }
+    },
+    true
+  );
+
+  /* ------------------------------ 滚动揭示 ------------------------------ */
+
+  let revealObserver = null;
+
+  function ensureObserver() {
+    if (revealObserver || !('IntersectionObserver' in window)) return revealObserver;
+    revealObserver = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          entry.target.classList.add('is-in');
+          revealObserver.unobserve(entry.target);
+        });
+      },
+      { rootMargin: '0px 0px -8% 0px', threshold: 0.06 }
+    );
+    return revealObserver;
+  }
+
+  const REVEAL_SELECTOR = [
+    '.page > .hero',
+    '.page > .toolbar',
+    '.page > .chip-row',
+    '.page > .cat-note',
+    '.page > .grid-foot',
+    '.page .panel',
+    '.page .stat-card',
+    '.page .detail-block',
+    '.page .admin-head',
+    '.page .side',
+    '.page .empty',
+    '.notice-card',
+  ].join(', ');
+
+  function mountReveal() {
+    if (reduce()) return;
+    const io = ensureObserver();
+    if (!io) return;
+    let index = 0;
+    $$(REVEAL_SELECTOR).forEach((el) => {
+      if (el.dataset.mReveal === '1') return;
+      el.dataset.mReveal = '1';
+      const rect = el.getBoundingClientRect();
+      const above = rect.top < window.innerHeight * 0.92;
+      el.style.setProperty('--rd', `${above ? Math.min(index++ * 55, 330) : 0}ms`);
+      el.classList.add('m-reveal');
+      io.observe(el);
+    });
+  }
+
+  /* ------------------------------ 登录页装饰 ------------------------------ */
+
+  const SPINES = [
+    { left: 3, w: 30, h: 132, c: '#c9a227', r: -3 },
+    { left: 10.5, w: 24, h: 150, c: '#7d9478', r: 1.5 },
+    { left: 17.5, w: 34, h: 168, c: '#e7dcc6', r: -1 },
+    { left: 26, w: 26, h: 140, c: '#b4552d', r: 2 },
+    { left: 32.5, w: 30, h: 160, c: '#3f7161', r: -2 },
+    { left: 41, w: 22, h: 126, c: '#a8693f', r: 1 },
+    { left: 47, w: 36, h: 172, c: '#d8c9a3', r: -1.5 },
+    { left: 56, w: 28, h: 146, c: '#8c4a3f', r: 2.5 },
+    { left: 63, w: 26, h: 156, c: '#5b7a8c', r: -2 },
+    { left: 70, w: 32, h: 138, c: '#c9a227', r: 1.2 },
+    { left: 78, w: 24, h: 164, c: '#6b4a2f', r: -1 },
+    { left: 85, w: 30, h: 128, c: '#7d9478', r: 2 },
+  ];
+
+  const BELL_SVG = `
+    <svg viewBox="0 0 78 104" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <path d="M39 2v14" stroke="rgba(246,241,227,.75)" stroke-width="2.4" stroke-linecap="round"/>
+      <circle cx="39" cy="18" r="4.2" fill="rgba(246,241,227,.85)"/>
+      <path d="M39 21c-13 0-20 11-20 26 0 14-4 21-9 27h58c-5-6-9-13-9-27 0-15-7-26-20-26Z"
+            fill="rgba(246,241,227,.92)"/>
+      <path d="M39 21c-13 0-20 11-20 26 0 14-4 21-9 27h12c4-8 6-17 6-28 0-12 4-20 11-25Z"
+            fill="rgba(33,30,25,.14)"/>
+      <path d="M14 74h50" stroke="rgba(33,30,25,.22)" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M39 34v26" stroke="rgba(47,93,80,.35)" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="39" cy="84" r="6" fill="rgba(201,162,39,.95)"/>
+    </svg>`;
+
+  function decorateLogin() {
+    const art = $('.login-art');
+    if (!art || art.dataset.mDecor === '1') return;
+    art.dataset.mDecor = '1';
+
+    if (!reduce()) {
+      const ink = document.createElement('div');
+      ink.className = 'm-ink';
+      ink.setAttribute('aria-hidden', 'true');
+      art.appendChild(ink);
+
+      const sheets = document.createElement('div');
+      sheets.className = 'm-sheets';
+      sheets.setAttribute('aria-hidden', 'true');
+      sheets.innerHTML = Array.from({ length: 9 })
+        .map((_, i) => {
+          const left = 6 + ((i * 11) % 88);
+          const dur = 13 + ((i * 7) % 11);
+          const delay = -((i * 3.7) % dur);
+          const dx = i % 2 ? 60 : -60;
+          const rot = i % 2 ? 240 : -200;
+          return `<i style="left:${left}%;animation-duration:${dur}s;animation-delay:${delay}s;--dx:${dx}px;--rot:${rot}deg"></i>`;
+        })
+        .join('');
+      art.appendChild(sheets);
+    }
+
+    // 木铎
+    const bell = document.createElement('div');
+    bell.className = 'm-bell';
+    bell.setAttribute('aria-hidden', 'true');
+    bell.innerHTML = `${BELL_SVG}<span class="m-bell-wave"></span><span class="m-bell-wave"></span>`;
+    art.appendChild(bell);
+
+    // 书架：替换原有 5 本书脊
+    const shelf = $('.art-books', art);
+    if (shelf) {
+      shelf.innerHTML =
+        `<span class="m-shelf"></span>` +
+        SPINES.map(
+          (s, i) =>
+            `<span class="m-spine" style="left:${s.left}%;width:${s.w}px;height:${s.h}px;background-color:${s.c};--r:${s.r}deg;--d:${i}"></span>`
+        ).join('');
+    }
+
+    // 引文逐字浮现
+    const quote = $('.art-quote', art);
+    if (quote && !reduce()) {
+      const cite = $('cite', quote);
+      const text = quote.textContent.replace(cite ? cite.textContent : '', '').trim();
+      quote.textContent = '';
+      [...text].forEach((ch, i) => {
+        const span = document.createElement('span');
+        span.className = 'm-ch';
+        span.style.setProperty('--ci', i);
+        span.textContent = ch === ' ' ? '\u00a0' : ch;
+        quote.appendChild(span);
+      });
+      if (cite) quote.appendChild(cite);
+    }
+  }
+
+  // 登录提交时摇响木铎
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!e.target.closest('#auth-form button[type=submit]')) return;
+      const bell = $('.m-bell');
+      if (!bell || reduce()) return;
+      bell.classList.remove('is-ringing');
+      void bell.offsetWidth;
+      bell.classList.add('is-ringing');
+    },
+    true
+  );
+
+  /* ------------------------------ 封面共享元素 ------------------------------ */
+
+  let armedCover = null;
+  let armedId = '';
+
+  function clearCoverNames() {
+    $$('.cover').forEach((c) => {
+      if (c.style.viewTransitionName) c.style.viewTransitionName = '';
+    });
+    armedCover = null;
+  }
+
+  document.addEventListener(
+    'click',
+    (e) => {
+      const card = e.target.closest('.book[data-id]');
+      if (!card || e.target.closest('[data-borrow]')) return;
+      const cover = $('.cover', card);
+      if (!cover) return;
+      clearCoverNames();
+      armedCover = cover;
+      armedId = card.dataset.id;
+      cover.style.viewTransitionName = 'bf-cover';
+    },
+    true
+  );
+
+  /* ------------------------------ 页面转场 ------------------------------ */
+
+  let activeTransition = null;
+
+  async function transition(run) {
+    const supported = typeof document.startViewTransition === 'function';
+    if (!supported || reduce() || document.body.classList.contains('modal-open')) return run();
+
+    if (activeTransition) {
+      try {
+        activeTransition.skipTransition();
+      } catch {
+        /* 已结束 */
+      }
+    }
+
+    const root = document.documentElement;
+    root.classList.add('m-vt');
+    let settled = false;
+    let vt;
+    try {
+      vt = document.startViewTransition(() => run());
+    } catch {
+      root.classList.remove('m-vt');
+      return run();
+    }
+    activeTransition = vt;
+
+    // 慢网络保护：超过 900ms 仍未完成就跳过动画，避免旧页面被冻结成静态快照
+    const guard = setTimeout(() => {
+      if (settled) return;
+      try {
+        vt.skipTransition();
+      } catch {
+        /* 忽略 */
+      }
+    }, 900);
+
+    try {
+      await vt.finished;
+    } catch {
+      /* 被跳过或中断时仍要保证业务渲染完成 */
+    } finally {
+      settled = true;
+      clearTimeout(guard);
+      root.classList.remove('m-vt');
+      if (activeTransition === vt) activeTransition = null;
+      clearCoverNames();
+    }
+  }
+
+  /* ------------------------------ 主题圆形揭示 ------------------------------ */
+
+  async function theme(apply, origin) {
+    const supported = typeof document.startViewTransition === 'function';
+    if (!supported || reduce()) return apply();
+
+    const root = document.documentElement;
+    root.classList.add('m-theme-vt');
+    let vt;
+    try {
+      vt = document.startViewTransition(() => {
+        apply();
+      });
+    } catch {
+      root.classList.remove('m-theme-vt');
+      return apply();
+    }
+
+    try {
+      await vt.ready;
+      const rect = origin?.getBoundingClientRect?.();
+      const x = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+      const y = rect ? rect.top + rect.height / 2 : 0;
+      const end = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+      document.documentElement.animate(
+        {
+          clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${end}px at ${x}px ${y}px)`],
+        },
+        {
+          duration: 620,
+          easing: 'cubic-bezier(0.22, 0.8, 0.24, 1)',
+          pseudoElement: '::view-transition-new(root)',
+        }
+      );
+      await vt.finished;
+    } catch {
+      /* 跳过时静默降级 */
+    } finally {
+      root.classList.remove('m-theme-vt');
+    }
+  }
+
+  /* ------------------------------ paint 后钩子 ------------------------------ */
+
+  function afterPaint() {
+    mountAmbient();
+    syncTopbar();
+    mountNavIndicator();
+    decorateLogin();
+    mountReveal();
+
+    // 详情页封面接住共享元素
+    const detailCover = $('.detail-cover .cover');
+    if (detailCover && armedId) {
+      clearCoverNames();
+      detailCover.style.viewTransitionName = 'bf-cover';
+    } else if (!detailCover) {
+      clearCoverNames();
+      armedId = '';
+    }
+  }
+
+  window.Motion = { transition, theme, afterPaint };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mountAmbient, { once: true });
+  } else {
+    mountAmbient();
+  }
+})();

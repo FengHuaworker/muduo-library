@@ -36,6 +36,7 @@ export const DEFAULT_SETTINGS = {
   'site.noticeText': '每人每次最多借 3 册，借期 30 天；到期前请在「我的借阅」提交归还申请。',
   'site.showQuota': '1',
   'site.allowUserMessage': '1',
+  'site.darkMode': '1',
   'site.maintenance': '0',
   'site.maintenanceText': '站点正在维护，请稍后访问。',
   'reg.open': '1',
@@ -50,6 +51,10 @@ export const DEFAULT_SETTINGS = {
   'borrow.maxCopies': '3',
   'borrow.days': '30',
   'contribute.autoApprove': '0',
+  'remind.enabled': '1',
+  'remind.days': '3',
+  'remind.title': '借阅即将到期',
+  'remind.overdueTitle': '借阅已逾期',
   'categories': JSON.stringify(DEFAULT_CATEGORIES),
 };
 
@@ -120,6 +125,13 @@ export const SCHEMA_STATEMENTS = [
     action TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
+  )`,
+  // 到期提醒去重：同一笔借阅的同一类提醒（due / overdue）只发一次
+  `CREATE TABLE IF NOT EXISTS reminders (
+    borrow_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (borrow_id, kind)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_books_status ON books(status)`,
   `CREATE INDEX IF NOT EXISTS idx_books_titlekey ON books(title_key)`,

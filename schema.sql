@@ -76,6 +76,13 @@ CREATE TABLE IF NOT EXISTS logs (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS reminders (
+  borrow_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (borrow_id, kind)
+);
+
 CREATE INDEX IF NOT EXISTS idx_books_status ON books(status);
 CREATE INDEX IF NOT EXISTS idx_books_titlekey ON books(title_key);
 CREATE INDEX IF NOT EXISTS idx_books_holder ON books(holder_id);
