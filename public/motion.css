@@ -325,6 +325,71 @@
   }
 }
 
+/* ---- 方向性转场 ----
+   前进（进入更深的页面）：旧页向左退半步，新页自右滑入；
+   后退（回到上层）：反向。位移控制在 18px 内，只做「方向提示」，
+   不做整页大幅滑动，避免眩晕。同级页签切换仍走上面的纯淡入。 */
+html.m-nav-fwd::view-transition-old(root) {
+  animation: m-vt-out-back 0.26s var(--m-ease) both;
+}
+
+html.m-nav-fwd::view-transition-new(root) {
+  animation: m-vt-in-fwd 0.44s var(--m-ease) both;
+}
+
+html.m-nav-back::view-transition-old(root) {
+  animation: m-vt-out-fwd 0.26s var(--m-ease) both;
+}
+
+html.m-nav-back::view-transition-new(root) {
+  animation: m-vt-in-back 0.44s var(--m-ease) both;
+}
+
+@keyframes m-vt-in-fwd {
+  from {
+    /* 完全不透明：新页压在旧页之上滑入，避免两层文字交叉发糊 */
+    opacity: 1;
+    transform: translateX(24px) scale(0.996);
+  }
+}
+
+@keyframes m-vt-out-back {
+  to {
+    opacity: 0;
+    transform: translateX(-14px) scale(0.99);
+  }
+}
+
+@keyframes m-vt-in-back {
+  from {
+    opacity: 1;
+    transform: translateX(-24px) scale(0.996);
+  }
+}
+
+@keyframes m-vt-out-fwd {
+  to {
+    opacity: 0;
+    transform: translateX(14px) scale(0.99);
+  }
+}
+
+/* 顶栏在转场中保持不动：只让内容区有方向感，整站跟着滑会显得在抖 */
+.topbar {
+  view-transition-name: bf-topbar;
+}
+
+::view-transition-group(bf-topbar) {
+  animation: none;
+  z-index: 1;
+}
+
+::view-transition-old(bf-topbar),
+::view-transition-new(bf-topbar) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
 ::view-transition-group(bf-cover) {
   animation-duration: 0.56s;
   animation-timing-function: cubic-bezier(0.22, 0.8, 0.24, 1);

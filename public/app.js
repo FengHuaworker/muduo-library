@@ -544,8 +544,30 @@ const go = (hash) => {
   else location.hash = hash;
 };
 
+// 页面层级：数字越大越「深 / 越靠右」。用来给转场定方向——
+// 前进时新页自右滑入、旧页向左退，后退时反向，同级页签切换只做淡入。
+const ROUTE_ORDER = { login: 0, browse: 10, messages: 20, console: 30, admin: 30, book: 40 };
+const routeKey = () => {
+  const { page, tab, id } = routeInfo();
+  return page === 'book' ? `book:${id}` : `${page}:${tab}`;
+};
+let paintedRoute = '';
+const routeDirection = () => {
+  if (!paintedRoute) return 'fade';
+  const from = paintedRoute.split(':')[0];
+  const to = routeKey().split(':')[0];
+  if (from === to) return 'fade';
+  const a = ROUTE_ORDER[from] ?? 10;
+  const b = ROUTE_ORDER[to] ?? 10;
+  if (a === b) return 'fade';
+  return b > a ? 'fwd' : 'back';
+};
+
 // 路由切换统一走转场：支持 View Transitions 时用浏览器原生转场，否则直接渲染
-const navigate = () => (window.Motion ? window.Motion.transition(render) : render());
+const navigate = () => {
+  const dir = routeDirection();
+  return window.Motion ? window.Motion.transition(render, dir) : render();
+};
 
 function brandMarkup(size = 'md') {
   const site = state.site;
@@ -669,6 +691,7 @@ async function render({ quiet = false, transition = false } = {}) {
   } finally {
     quietPaint = false;
     noEnter = false;
+    paintedRoute = routeKey();
     document.body.classList.remove('is-loading');
     if (state.hideBootAfterRender) {
       state.hideBootAfterRender = false;

@@ -393,7 +393,7 @@
 
   let activeTransition = null;
 
-  async function transition(run) {
+  async function transition(run, dir = 'fade') {
     const supported = typeof document.startViewTransition === 'function';
     if (!supported || reduce() || document.body.classList.contains('modal-open')) return run();
 
@@ -406,7 +406,10 @@
     }
 
     const root = document.documentElement;
+    const navCls = dir === 'fwd' ? 'm-nav-fwd' : dir === 'back' ? 'm-nav-back' : '';
+    // 方向类必须在 startViewTransition 之前挂上，伪元素的动画样式是那时读的
     root.classList.add('m-vt');
+    if (navCls) root.classList.add(navCls);
     let settled = false;
     let vt;
     try {
@@ -415,6 +418,7 @@
       vt = document.startViewTransition(() => run({ transition: true }));
     } catch {
       root.classList.remove('m-vt');
+      if (navCls) root.classList.remove(navCls);
       return run();
     }
     activeTransition = vt;
@@ -443,6 +447,7 @@
       settled = true;
       clearTimeout(guard);
       root.classList.remove('m-vt');
+      if (navCls) root.classList.remove(navCls);
       if (activeTransition === vt) activeTransition = null;
       clearCoverNames();
     }
