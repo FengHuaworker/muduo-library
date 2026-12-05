@@ -255,20 +255,29 @@ try {
     });
   });
 
-  await reader.click('[data-return]');
-  await reader.waitForSelector('[data-yes]');
-  await shot(reader, '27-return-confirm', { full: false });
-  await reader.click('[data-yes]');
-  await reader.waitForTimeout(1000);
+  // 重复跑脚本时可能已没有「借阅中」的书可归还，这里允许跳过
+  if (await reader.locator('[data-return]').count()) {
+    await reader.click('[data-return]');
+    await reader.waitForSelector('[data-yes]');
+    await shot(reader, '27-return-confirm', { full: false });
+    await reader.click('[data-yes]');
+    await reader.waitForTimeout(1000);
+  } else {
+    console.log('⚠ 没有可归还的借阅，跳过归还流程');
+  }
 
   await nav(admin, '#/admin/borrows', '.table-wrap, .empty');
-  await admin.click('[data-bstatus="return_pending"]');
+  await admin.click('[data-bstatus="return_pending"]').catch(() => {});
   await admin.waitForTimeout(700);
   await shot(admin, '28-admin-return-pending');
-  await admin.click('[data-confirm-return]');
-  await admin.waitForSelector('[data-yes]');
-  await admin.click('[data-yes]');
-  await admin.waitForTimeout(1000);
+  if (await admin.locator('[data-confirm-return]').count()) {
+    await admin.click('[data-confirm-return]');
+    await admin.waitForSelector('[data-yes]');
+    await admin.click('[data-yes]');
+    await admin.waitForTimeout(1000);
+  } else {
+    console.log('⚠ 没有待确认归还，跳过');
+  }
 
   /* ------------------- 5. 额度阈值 / 耗尽 / 注册关闭 ------------------- */
   const quota = await admin.evaluate(async () => (await (await fetch('/api/site')).json()).quota);

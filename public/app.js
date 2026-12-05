@@ -107,7 +107,112 @@ const fmtPct = (value) => {
   return String(Math.round(p));
 };
 
-async function api(path, { method = 'GET', body } = {}) {
+/* ------------------------------ 请求与缓存 ------------------------------ */
+
+// 切页慢的根因：每次导航都要先串行等 /api/site，再等页面自己的数据，
+// 线上单次往返 1.6~3.4s，两次就是 2~7s。
+// 这里给 GET 加内存缓存 + 启动时并行预热，切页直接命中内存，秒开。
+const GET_TTL = 12000;
+const GET_CACHE_MAX = 80;
+const getCache = new Map(); // path -> { data, ts }
+
+function cacheRead(path, ttl) {
+  const hit = getCache.get(path);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > ttl) return null;
+  return hit.data;
+}
+
+function cacheWrite(path, data) {
+  if (getCache.size >= GET_CACHE_MAX) {
+    // 超上限时丢掉最早写入的一条（Map 保持插入顺序）
+    const oldest = getCache.keys().next().value;
+    getCache.delete(oldest);
+  }
+  getCache.set(path, { data, ts: Date.now() });
+}
+
+// 写操作后数据必然变化：整体作废，避免读到旧列表
+// 后台静默刷新：缓存过期后不阻塞页面，先把旧数据给用户看，同时拉一份新的。
+// 拉到的新数据和旧的不一样时，静默把当前页重画一次（不带转场、不打断输入）。
+const revalidating = new Set();
+let quietRefreshTimer = null;
+
+function scheduleQuietRefresh() {
+  if (quietRefreshTimer) return;
+  quietRefreshTimer = setTimeout(() => {
+    quietRefreshTimer = null;
+    // 用户正在输入/弹窗里操作时不打扰
+    const busy =
+      document.body.classList.contains('modal-open') ||
+      /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+    if (busy || document.visibilityState !== 'visible') return;
+    render({ quiet: true });
+  }, 260);
+}
+
+function revalidate(path) {
+  if (revalidating.has(path)) return;
+  revalidating.add(path);
+  fetch(path, { credentials: 'same-origin' })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      if (!data) return;
+      const before = getCache.get(path)?.data;
+      cacheWrite(path, data);
+      // 只有内容真的变了才重画，避免无意义的抖动
+      if (JSON.stringify(before) !== JSON.stringify(data)) scheduleQuietRefresh();
+    })
+    .catch(() => {})
+    .finally(() => revalidating.delete(path));
+}
+
+function cachePeek(path) {
+  return getCache.get(path) || null;
+}
+
+// 写操作后只作废受影响的接口，并在后台把这几条重新拉一遍，
+// 这样既保证数据正确，又不会让下一次切页退回「等网络」
+const INVALIDATE_RULES = [
+  [/^\/api\/messages/, ['/api/messages', '/api/me']],
+  [/^\/api\/my\/borrows|^\/api\/borrows/, ['/api/my/borrows', '/api/admin/borrows', '/api/books?q=&cat=&sort=new&page=1', '/api/admin/overview', '/api/site']],
+  [/^\/api\/my\/books/, ['/api/my/books', '/api/books?q=&cat=&sort=new&page=1', '/api/admin/books?status=all&q=', '/api/admin/overview', '/api/site']],
+  [/^\/api\/books/, ['/api/books?q=&cat=&sort=new&page=1', '/api/my/books', '/api/admin/books?status=all&q=', '/api/admin/books?status=pending&q=', '/api/admin/overview', '/api/site']],
+  [/^\/api\/admin/, ['/api/admin/overview', '/api/admin/books?status=all&q=', '/api/admin/books?status=pending&q=', '/api/admin/borrows?status=pending', '/api/admin/users?q=', '/api/admin/logs', '/api/site']],
+  [/^\/api\/auth\/password/, []],
+];
+
+function invalidateFor(path) {
+  const rule = INVALIDATE_RULES.find(([re]) => re.test(path));
+  const prefixes = rule ? rule[1] : ['/api/site'];
+  // 按接口基路径作废（同接口不同查询串的缓存也要清掉，例如换筛选条件后的书架）
+  const bases = new Set(prefixes.map((p) => p.split('?')[0]));
+  for (const key of Array.from(getCache.keys())) {
+    const base = key.split('?')[0];
+    if (bases.has(base) || key === path) getCache.delete(key);
+  }
+  // 后台补回受影响的数据（失败静默），让后续切页仍然命中缓存。
+  // 只补当前身份有权访问的接口，否则普通读者会收到一串 403。
+  const isAdmin = state.me?.role === 'admin';
+  const allowed = prefixes.filter((p) => isAdmin || !p.startsWith('/api/admin'));
+  if (allowed.length) {
+    Promise.all(allowed.map((p) => api(p, { fresh: true, ttl: 0 }).catch(() => null)));
+  }
+}
+
+async function api(path, { method = 'GET', body, fresh = false, ttl = GET_TTL } = {}) {
+  const isGet = method === 'GET';
+  if (isGet && !fresh) {
+    // 缓存还在有效期内：直接用
+    const cached = cacheRead(path, ttl);
+    if (cached) return cached;
+    // 缓存过期：先把旧数据给页面（切页依然秒开），后台静默换新
+    const stale = cachePeek(path);
+    if (stale) {
+      revalidate(path);
+      return stale.data;
+    }
+  }
   const res = await fetch(path, {
     method,
     headers: body ? { 'content-type': 'application/json' } : undefined,
@@ -126,6 +231,8 @@ async function api(path, { method = 'GET', body } = {}) {
     error.code = data.code;
     throw error;
   }
+  if (isGet) cacheWrite(path, data);
+  else if (!path.startsWith('/api/auth/')) invalidateFor(path);
   return data;
 }
 
@@ -146,13 +253,18 @@ function failToast(error) {
   if (error?.code === 'QUOTA_EXHAUSTED' || error?.code === 'QUOTA_RESTRICTED') refreshSite();
 }
 
+let quietPaint = false;
+
 const paint = (html) => {
+  const scrollY = window.scrollY;
   app.innerHTML = html;
   const surface = app.querySelector('.page, .login, .notice-page');
-  if (surface) surface.classList.add('view-enter');
+  // 静默重画（后台数据更新）不加入场动画、不滚回顶部，避免打断阅读
+  if (surface && !quietPaint) surface.classList.add('view-enter');
   bindTopbar();
   applyTheme();
-  window.scrollTo({ top: 0, behavior: 'instant' });
+  if (quietPaint) window.scrollTo({ top: scrollY, behavior: 'instant' });
+  else window.scrollTo({ top: 0, behavior: 'instant' });
   requestAnimationFrame(() => {
     rollNumbers(app);
   });
@@ -283,8 +395,91 @@ function icon(name, size = 18) {
 
 /* ------------------------------ 数据刷新 ------------------------------ */
 
-async function refreshSite() {
-  const data = await api('/api/site');
+// 预热：一次并行把所有页面要用的 GET 接口灌进内存缓存，切页时无需再等网络。
+// 返回 Promise，配套加载屏按完成比例推进进度条。
+let warmPromise = null;
+let warmRefs = 0;
+
+function warmTargets(role) {
+  const common = [
+    '/api/books?q=&cat=&sort=new&page=1',
+    '/api/messages',
+    '/api/my/books',
+    '/api/my/borrows',
+  ];
+  if (role === 'admin') {
+    return common.concat([
+      '/api/admin/overview',
+      '/api/admin/books?status=all&q=',
+      '/api/admin/books?status=pending&q=',
+      '/api/admin/borrows?status=pending',
+      '/api/admin/users?q=',
+      '/api/admin/logs',
+    ]);
+  }
+  return role ? common : [];
+}
+
+function applyWarmData(siteData, meData) {
+  if (siteData?.site) {
+    state.site = siteData.site;
+    state.categories = siteData.categories;
+    state.quota = siteData.quota;
+    state.stats = siteData.stats;
+  }
+  if (meData) {
+    state.me = meData.user;
+    state.unread = meData.unread;
+    if (meData.quota) state.quota = meData.quota;
+  }
+}
+
+function warmCache({ force = false, onProgress } = {}) {
+  if (warmPromise) {
+    warmRefs += 1;
+    return warmPromise;
+  }
+
+  // 第一阶段：站点配置与身份（决定后续要预热哪些页面）
+  warmPromise = (async () => {
+    let done = 0;
+    const [siteData, meData] = await Promise.all([
+      api('/api/site', { fresh: force }).catch(() => null),
+      api('/api/me', { fresh: force }).catch(() => null),
+    ]);
+    applyWarmData(siteData, meData);
+    done += 2;
+
+    // 第二阶段：按角色并行预热所有页面数据
+    const rest = warmTargets(state.me?.role || null);
+    const total = 2 + rest.length;
+    onProgress?.(done, total, '/api/me');
+
+    const results = await Promise.all(
+      rest.map((path) =>
+        api(path, { fresh: force })
+          .catch(() => null) // 单个接口失败不该拖垮整个预热
+          .then((data) => {
+            done += 1;
+            onProgress?.(done, total, path);
+            return data;
+          })
+      )
+    );
+
+    if (!siteData && !state.site) throw new Error('无法读取站点配置');
+    return [siteData, meData, ...results];
+  })()
+    .finally(() => {
+      warmPromise = null;
+      warmRefs = 0;
+    });
+
+  return warmPromise;
+}
+
+async function refreshSite({ fresh = false } = {}) {
+  const data = await api('/api/site', { fresh });
   state.site = data.site;
   state.categories = data.categories;
   state.quota = data.quota;
@@ -293,8 +488,8 @@ async function refreshSite() {
   return data;
 }
 
-async function refreshMe() {
-  const data = await api('/api/me');
+async function refreshMe({ fresh = false } = {}) {
+  const data = await api('/api/me', { fresh });
   state.me = data.user;
   state.unread = data.unread;
   if (data.quota) state.quota = data.quota;
@@ -415,6 +610,7 @@ function bindTopbar() {
       await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
       state.me = null;
       state.unread = 0;
+      cacheClear(); // 清掉上一位读者的数据，避免退出后仍读到他/她的列表
       go('#/login');
     }
     if (act === 'account') openPasswordModal();
@@ -426,10 +622,12 @@ document.addEventListener('click', () => {
   if (menu) menu.hidden = true;
 });
 
-async function render() {
+async function render({ quiet = false } = {}) {
   if (!state.site) return;
-  // 每次切页都刷新站点配置与额度状态，避免读到过期的限制状态
-  await refreshSite().catch(() => {});
+  quietPaint = quiet;
+  // 站点配置走缓存：命中时瞬时返回；未命中也不 await，先把页面画出来，
+  // 配置在后台补（额度/维护状态的变化不影响本次渲染的骨架）
+  refreshSite().catch(() => {});
   const { page, tab, id } = routeInfo();
   const loggedIn = !!state.me;
   const isAdmin = loggedIn && state.me.role === 'admin';
@@ -460,7 +658,12 @@ async function render() {
     }
     failToast(error);
   } finally {
+    quietPaint = false;
     document.body.classList.remove('is-loading');
+    if (state.hideBootAfterRender) {
+      state.hideBootAfterRender = false;
+      hideBoot();
+    }
   }
 }
 
@@ -613,16 +816,23 @@ async function viewLogin() {
     const wasRegister = state.loginMode === 'register';
     submit.disabled = true;
     submit.textContent = '处理中…';
+    // 立刻盖加载屏：登录接口本身也要 1~3 秒，不让用户干瞪着表单
+    showBoot('正在验证身份…');
+    if (bootBar) bootBar.style.width = '4%';
     try {
       const path = wasRegister ? '/api/auth/register' : '/api/auth/login';
       const result = await api(path, { method: 'POST', body: data });
       state.me = result.user;
       state.unread = result.unread || 0;
       state.loginMode = 'login';
+      // 登录后立刻把各页面数据预热好，进去后切页就不再等网络
+      if (bootStatus) bootStatus.textContent = '正在准备你的书架…';
+      await warmCache({ force: true, onProgress: paintBoot }).catch(() => {});
       toast(wasRegister ? '注册成功，欢迎加入' : `欢迎回来，${result.user.displayName}`);
-      await refreshSite().catch(() => {});
+      state.hideBootAfterRender = true;
       go('#/browse');
     } catch (error) {
+      hideBoot();
       errorBox.hidden = false;
       errorBox.textContent = error.message;
       submit.disabled = false;
@@ -695,6 +905,20 @@ async function viewBrowse() {
   const admin = me.role === 'admin';
   const showQuota = site.showQuota && quota.enabled;
 
+  // 首次书架数据若已预热，直接一次性画出来（不再先骨架后内容地闪两次）
+  const firstParams = new URLSearchParams({
+    q: state.filters.q,
+    cat: state.filters.cat,
+    sort: state.filters.sort,
+    page: String(state.filters.page),
+  });
+  const firstCached = cacheRead(`/api/books?${firstParams}`, GET_TTL);
+  const initialGrid = firstCached
+    ? firstCached.list.length
+      ? firstCached.list.map((book, i) => bookCard(book, i)).join('')
+      : `<div class="empty">${icon('book', 32)}<h3>还没有找到书</h3><p>换个关键词，或者由你来贡献第一本。</p><button class="btn primary" data-empty-contribute>贡献图书</button></div>`
+    : skeletonCards();
+
   const shellHtml = shell(
     'browse',
     `<section class="hero">
@@ -746,7 +970,7 @@ async function viewBrowse() {
     </div>
     <div class="cat-note" id="cat-note"></div>
 
-    <div class="grid" id="book-grid">${skeletonCards()}</div>
+    <div class="grid" id="book-grid">${initialGrid}</div>
     <div class="grid-foot" id="grid-foot"></div>`,
     { wide: true }
   );
@@ -771,6 +995,18 @@ async function viewBrowse() {
   };
   updateNote();
 
+  const gridHtmlOf = (data) =>
+    data.list.length
+      ? data.list.map((book, i) => bookCard(book, i)).join('')
+      : `<div class="empty">${icon('book', 32)}<h3>还没有找到书</h3><p>换个关键词，或者由你来贡献第一本。</p><button class="btn primary" data-empty-contribute>贡献图书</button></div>`;
+
+  const footHtmlOf = (data, loaded) =>
+    data.total > loaded
+      ? `<button class="btn ghost" id="load-more">加载更多（${loaded}/${data.total}）</button>`
+      : data.total > 0
+      ? `<span class="muted">共 ${data.total} 种图书</span>`
+      : '';
+
   const loadBooks = async (append = false) => {
     const params = new URLSearchParams({
       q: state.filters.q,
@@ -778,25 +1014,31 @@ async function viewBrowse() {
       sort: state.filters.sort,
       page: String(state.filters.page),
     });
-    if (!append) grid.innerHTML = skeletonCards();
-    try {
-      const data = await api(`/api/books?${params}`);
-      state.books = data;
-      const before = append ? grid.querySelectorAll('.book').length : 0;
-      const cards = data.list.map((book, i) => bookCard(book, before + i)).join('');
-      const html = data.list.length
-        ? cards
-        : `<div class="empty">${icon('book', 32)}<h3>还没有找到书</h3><p>换个关键词，或者由你来贡献第一本。</p><button class="btn primary" data-empty-contribute>贡献图书</button></div>`;
-      if (append) grid.insertAdjacentHTML('beforeend', cards);
-      else grid.innerHTML = html;
+    const url = `/api/books?${params}`;
 
+    if (!append) {
+      // 命中预热缓存就同步画好，不闪骨架屏
+      const cached = cacheRead(url, GET_TTL);
+      if (cached) {
+        state.books = cached;
+        grid.innerHTML = gridHtmlOf(cached);
+        foot.innerHTML = footHtmlOf(cached, cached.list.length);
+      } else {
+        grid.innerHTML = skeletonCards();
+      }
+    }
+
+    try {
+      const data = await api(url);
+      state.books = data;
+      if (append) {
+        const before = grid.querySelectorAll('.book').length;
+        grid.insertAdjacentHTML('beforeend', data.list.map((book, i) => bookCard(book, before + i)).join(''));
+      } else {
+        grid.innerHTML = gridHtmlOf(data);
+      }
       const loaded = append ? grid.querySelectorAll('.book').length : data.list.length;
-      foot.innerHTML =
-        data.total > loaded
-          ? `<button class="btn ghost" id="load-more">加载更多（${loaded}/${data.total}）</button>`
-          : data.total > 0
-          ? `<span class="muted">共 ${data.total} 种图书</span>`
-          : '';
+      foot.innerHTML = footHtmlOf(data, loaded);
       document.getElementById('load-more')?.addEventListener('click', () => {
         state.filters.page += 1;
         loadBooks(true);
@@ -1162,7 +1404,7 @@ function openContributeModal() {
       const result = await api('/api/books', { method: 'POST', body: data });
       m.close();
       toast(result.status === 'approved' ? '已上架，感谢分享！' : '已提交，等待管理员审核');
-      await Promise.all([refreshMe().catch(() => {}), refreshSite().catch(() => {})]);
+      await Promise.all([refreshMe({ fresh: true }).catch(() => {}), refreshSite({ fresh: true }).catch(() => {})]);
       render();
     } catch (error) {
       btn.disabled = false;
@@ -1611,7 +1853,7 @@ async function renderAdminTab(tab) {
       try {
         await api('/api/admin/quota/reset', { method: 'POST' });
         toast('已重置');
-        await refreshSite();
+        await refreshSite({ fresh: true });
         renderAdminTab('overview');
       } catch (error) {
         failToast(error);
@@ -1623,7 +1865,7 @@ async function renderAdminTab(tab) {
       try {
         const r = await api('/api/admin/demo', { method: 'POST' });
         toast('示例数据已导入');
-        await Promise.all([refreshSite(), refreshMe().catch(() => {})]);
+        await Promise.all([refreshSite({ fresh: true }), refreshMe({ fresh: true }).catch(() => {})]);
         renderAdminTab('overview');
       } catch (error) {
         failToast(error);
@@ -1821,7 +2063,7 @@ async function renderAdminTab(tab) {
         try {
           await api(`/api/admin/borrows/${btn.dataset.confirmReturn}/return`, { method: 'POST' });
           toast('已确认归还');
-          await refreshSite();
+          await refreshSite({ fresh: true });
           renderAdminTab('borrows');
         } catch (error) {
           failToast(error);
@@ -2054,7 +2296,7 @@ async function renderAdminTab(tab) {
       try {
         await api('/api/admin/settings', { method: 'PUT', body: patch });
         toast('设置已保存');
-        await refreshSite();
+        await refreshSite({ fresh: true });
         render();
       } catch (error) {
         failToast(error);
@@ -2118,7 +2360,7 @@ async function renderAdminTab(tab) {
       try {
         await api('/api/admin/quota/reset', { method: 'POST' });
         toast('已重置');
-        await refreshSite();
+        await refreshSite({ fresh: true });
         render();
       } catch (error) {
         failToast(error);
@@ -2129,7 +2371,7 @@ async function renderAdminTab(tab) {
       try {
         await api('/api/admin/settings', { method: 'PUT', body: collectForm(e.currentTarget) });
         toast('已保存');
-        await refreshSite();
+        await refreshSite({ fresh: true });
         render();
       } catch (error) {
         failToast(error);
@@ -2171,7 +2413,7 @@ async function renderAdminTab(tab) {
       try {
         await api('/api/admin/settings', { method: 'PUT', body: { categories } });
         toast('分类已保存');
-        await refreshSite();
+        await refreshSite({ fresh: true });
         render();
       } catch (error) {
         failToast(error);
@@ -2224,7 +2466,7 @@ async function reviewBook(id, approve) {
     try {
       await api(`/api/admin/books/${id}/review`, { method: 'POST', body: { approve: true } });
       toast('已通过');
-      await refreshSite();
+      await refreshSite({ fresh: true });
       renderAdminTab('reviews');
     } catch (error) {
       failToast(error);
@@ -2271,7 +2513,7 @@ function reviewBorrow(id, approve) {
       });
       m.close();
       toast(approve ? '已批准，库存已扣减' : '已驳回');
-      await refreshSite();
+      await refreshSite({ fresh: true });
       renderAdminTab('borrows');
     } catch (error) {
       failToast(error);
@@ -2374,7 +2616,7 @@ function openAdminBookModal(book) {
       else await api('/api/admin/books', { method: 'POST', body: payload });
       m.close();
       toast('已保存');
-      await refreshSite();
+      await refreshSite({ fresh: true });
       renderAdminTab(state.adminTab);
     } catch (error) {
       failToast(error);
@@ -2476,8 +2718,58 @@ function confirmDialog({ title, text, confirmText = '确定', danger = false }) 
 
 /* ------------------------------- 启动 ------------------------------- */
 
+/* 加载屏：启动与登录后各用一次，把「等网络」从每次切页前移到这一次 */
+const bootEl = document.getElementById('boot');
+const bootBar = bootEl?.querySelector('.boot-bar > i');
+const bootStatus = bootEl?.querySelector('.boot-status');
+
+const BOOT_LABELS = [
+  ['/api/site', '读取站点设置…'],
+  ['/api/me', '确认身份…'],
+  ['/api/books', '整理书架…'],
+  ['/api/messages', '收取站内信…'],
+  ['/api/my/books', '汇总我的贡献…'],
+  ['/api/my/borrows', '核对借阅记录…'],
+  ['/api/admin/overview', '统计运行状态…'],
+  ['/api/admin/books', '同步图书台账…'],
+  ['/api/admin/borrows', '同步借阅台账…'],
+  ['/api/admin/users', '加载读者名册…'],
+  ['/api/admin/logs', '读取操作日志…'],
+];
+
+function bootLabel(path) {
+  const hit = BOOT_LABELS.find(([prefix]) => path.startsWith(prefix));
+  return hit ? hit[1] : '准备页面…';
+}
+
+function showBoot(text = '连接书舍…') {
+  if (!bootEl) return;
+  bootEl.style.display = '';
+  bootEl.classList.remove('is-done');
+  if (bootBar) bootBar.style.width = '6%';
+  if (bootStatus) bootStatus.textContent = text;
+}
+
+function paintBoot(done, total, path) {
+  if (!bootEl) return;
+  const pct = total ? Math.round((done / total) * 100) : 100;
+  if (bootBar) bootBar.style.width = `${6 + (pct / 100) * 94}%`;
+  if (bootStatus) bootStatus.textContent = done >= total ? '就绪' : bootLabel(path);
+}
+
+function hideBoot() {
+  if (!bootEl) return;
+  if (bootBar) bootBar.style.width = '100%';
+  if (bootStatus) bootStatus.textContent = '就绪';
+  bootEl.classList.add('is-done');
+  setTimeout(() => {
+    bootEl.style.display = 'none';
+  }, 460);
+}
+
 async function boot() {
   applyTheme();
+  showBoot('连接书舍…');
   document.addEventListener('click', async (event) => {
     if (!event.target.closest('#notice-logout')) return;
     await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
@@ -2494,16 +2786,39 @@ async function boot() {
     if (!localStorage.getItem(THEME_KEY) && state.site) applyTheme();
   });
   try {
-    await refreshSite();
+    // 先预热：站点配置、身份、各页面数据全部并行拉取，进度条按完成数推进。
+    // 12 秒兜底：网络太差时不把用户永远卡在加载屏，先放行，缺的数据由页面自己补。
+    if (bootStatus) bootStatus.textContent = '连接书舍…';
+    await Promise.race([
+      warmCache({ onProgress: paintBoot }),
+      new Promise((resolve) =>
+        setTimeout(() => {
+          if (bootStatus && !bootEl.classList.contains('is-done')) bootStatus.textContent = '网络较慢，先进入…';
+          resolve(null);
+        }, 12000)
+      ),
+    ]);
   } catch (error) {
+    bootStatus.textContent = '连接失败';
     app.innerHTML = `<div class="notice-page"><div class="notice-card"><h1>无法连接站点</h1><p>${esc(error.message)}</p></div></div>`;
+    hideBoot();
     return;
   }
-  await refreshMe().catch(() => {});
+  if (!state.site) {
+    try {
+      await refreshSite();
+    } catch (error) {
+      bootStatus.textContent = '连接失败';
+      app.innerHTML = `<div class="notice-page"><div class="notice-card"><h1>无法连接站点</h1><p>${esc(error.message)}</p></div></div>`;
+      hideBoot();
+      return;
+    }
+  }
   applyBranding();
   applyTheme();
   window.addEventListener('hashchange', navigate);
   await render();
+  hideBoot();
 }
 
 boot();

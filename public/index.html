@@ -11,6 +11,20 @@
     <link rel="stylesheet" href="/motion.css" />
   </head>
   <body>
+    <div id="boot" class="boot" role="status" aria-live="polite">
+      <div class="boot-inner">
+        <div class="boot-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path class="boot-page boot-page-l" d="M24 12c-4-3-10-4-16-4v26c6 0 12 1 16 4V12Z" />
+            <path class="boot-page boot-page-r" d="M24 12c4-3 10-4 16-4v26c-6 0-12 1-16 4V12Z" />
+            <path class="boot-spine" d="M24 12v26" />
+          </svg>
+        </div>
+        <p class="boot-title">正在唤醒书架</p>
+        <div class="boot-bar"><i></i></div>
+        <p class="boot-status">连接书舍…</p>
+      </div>
+    </div>
     <div id="app" aria-live="polite"></div>
     <div id="toast-root" class="toast-root"></div>
     <div id="modal-root"></div>
