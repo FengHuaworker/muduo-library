@@ -2443,7 +2443,8 @@ function openModal({ title, subtitle = '', body = '', footer = '', size = '' }) 
     if (e.key === 'Escape') close();
   };
   document.addEventListener('keydown', onKey);
-  root.querySelector('[data-close]').addEventListener('click', close);
+  // 右上角 X 与 footer 的「取消」都用 data-close，必须全部绑定
+  root.querySelectorAll('[data-close]').forEach((btn) => btn.addEventListener('click', close));
   mask.addEventListener('mousedown', (e) => {
     if (e.target === e.currentTarget) close();
   });

@@ -85,60 +85,93 @@
 
   /* ------------------------------ 卡片 3D + 聚光 ------------------------------ */
 
-  let tiltRaf = 0;
-  let tiltTarget = null;
+  // getBoundingClientRect 会强制回流，指针每动一下都算一次会明显掉帧。
+  // 这里按「元素 + 滚动位置」缓存，滚动或尺寸变化后自动失效。
+  const rectCache = new WeakMap();
+  let cacheScrollX = -1;
+  let cacheScrollY = -1;
+  let cacheW = 0;
+  let cacheH = 0;
 
-  function applyTilt() {
-    tiltRaf = 0;
-    const el = tiltTarget;
-    if (!el || !el.isConnected) return;
-    const rect = el.getBoundingClientRect();
-    const px = (lastPointer.x - rect.left) / rect.width;
-    const py = (lastPointer.y - rect.top) / rect.height;
-    const rx = (0.5 - py) * 9;
-    const ry = (px - 0.5) * 11;
-    el.style.setProperty('--rx', `${rx.toFixed(2)}deg`);
-    el.style.setProperty('--ry', `${ry.toFixed(2)}deg`);
-    el.style.setProperty('--mx', `${(px * 100).toFixed(1)}%`);
-    el.style.setProperty('--my', `${(py * 100).toFixed(1)}%`);
+  function rectOf(el) {
+    if (cacheScrollX !== window.scrollX || cacheScrollY !== window.scrollY) {
+      rectCache.delete(el);
+      cacheScrollX = window.scrollX;
+      cacheScrollY = window.scrollY;
+    }
+    if (cacheW !== window.innerWidth || cacheH !== window.innerHeight) {
+      rectCache.delete(el);
+      cacheW = window.innerWidth;
+      cacheH = window.innerHeight;
+    }
+    let rect = rectCache.get(el);
+    if (!rect) {
+      rect = el.getBoundingClientRect();
+      rectCache.set(el, rect);
+    }
+    return rect;
   }
 
-  const lastPointer = { x: 0, y: 0 };
+  let tiltTarget = null;
+  let pointerTarget = null;
+  let pointerX = 0;
+  let pointerY = 0;
+  let pointerType = 'mouse';
 
-  document.addEventListener('pointermove', (e) => {
-    if (e.pointerType === 'touch') return;
-    lastPointer.x = e.clientX;
-    lastPointer.y = e.clientY;
-
-    // 面板聚光（轻量，任何指针设备都只更新 CSS 变量）
-    const panel = e.target.closest('.panel');
-    if (panel) {
-      const r = panel.getBoundingClientRect();
-      panel.style.setProperty('--mx', `${e.clientX - r.left}px`);
-      panel.style.setProperty('--my', `${e.clientY - r.top}px`);
-    }
-
+  function flushPointer() {
+    pointerRaf = 0;
+    const e = { x: pointerX, y: pointerY, type: pointerType };
     if (reduce() || !fine()) return;
 
     // 磁吸按钮
-    const btn = e.target.closest('.btn.primary');
+    const btn = pointerTarget?.closest?.('.btn.primary');
     if (btn) {
-      const r = btn.getBoundingClientRect();
-      const dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
-      const dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
+      const r = rectOf(btn);
+      const dx = (e.x - (r.left + r.width / 2)) / (r.width / 2);
+      const dy = (e.y - (r.top + r.height / 2)) / (r.height / 2);
       btn.style.setProperty('--bx', `${(dx * 4).toFixed(2)}px`);
       btn.style.setProperty('--by', `${(dy * 3).toFixed(2)}px`);
     }
 
     // 图书卡片 3D
-    const card = e.target.closest('.book');
+    const card = pointerTarget?.closest?.('.book');
     if (card !== tiltTarget) {
       if (tiltTarget) releaseTilt(tiltTarget);
       tiltTarget = card;
       if (card) card.classList.add('is-tilting');
     }
-    if (card && !tiltRaf) tiltRaf = requestAnimationFrame(applyTilt);
-  });
+    if (card) {
+      const r = rectOf(card);
+      const px = (e.x - r.left) / r.width;
+      const py = (e.y - r.top) / r.height;
+      card.style.setProperty('--rx', `${((0.5 - py) * 9).toFixed(2)}deg`);
+      card.style.setProperty('--ry', `${((px - 0.5) * 11).toFixed(2)}deg`);
+      card.style.setProperty('--mx', `${(px * 100).toFixed(1)}%`);
+      card.style.setProperty('--my', `${(py * 100).toFixed(1)}%`);
+    }
+  }
+
+  let pointerRaf = 0;
+
+  document.addEventListener(
+    'pointermove',
+    (e) => {
+      pointerX = e.clientX;
+      pointerY = e.clientY;
+      pointerType = e.pointerType;
+      pointerTarget = e.target;
+      if (!pointerRaf) pointerRaf = requestAnimationFrame(flushPointer);
+
+      // 面板聚光：只写 CSS 变量，读缓存矩形
+      const panel = e.target.closest?.('.panel');
+      if (panel) {
+        const r = rectOf(panel);
+        panel.style.setProperty('--mx', `${(e.clientX - r.left).toFixed(0)}px`);
+        panel.style.setProperty('--my', `${(e.clientY - r.top).toFixed(0)}px`);
+      }
+    },
+    { passive: true }
+  );
 
   function releaseTilt(card) {
     card.classList.remove('is-tilting');
@@ -173,8 +206,18 @@
       (entries) => {
         entries.forEach((entry) => {
           if (!entry.isIntersecting) return;
-          entry.target.classList.add('is-in');
-          revealObserver.unobserve(entry.target);
+          const el = entry.target;
+          el.classList.add('is-in');
+          revealObserver.unobserve(el);
+          // 入场结束后摘掉揭示类，避免残留的 transition-delay 与 transform 影响后续滚动
+          el.addEventListener(
+            'transitionend',
+            () => {
+              el.classList.remove('m-reveal');
+              el.style.removeProperty('--rd');
+            },
+            { once: true }
+          );
         });
       },
       { rootMargin: '0px 0px -8% 0px', threshold: 0.06 }

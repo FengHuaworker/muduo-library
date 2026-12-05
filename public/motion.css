@@ -27,13 +27,17 @@
   z-index: -1;
   overflow: hidden;
   pointer-events: none;
+  contain: strict;
 }
 
+/* 用径向渐变本身做柔化，不用 filter: blur —— 后者在几十 vw 的元素上持续动画
+   会把 GPU 占满，是滚动卡顿的主因 */
 .m-ambient i {
   position: absolute;
   border-radius: 50%;
-  filter: blur(70px);
+  pointer-events: none;
   will-change: transform;
+  transform: translateZ(0);
 }
 
 .m-ambient i:nth-child(1) {
@@ -155,6 +159,21 @@
   animation: m-ripple 0.6s var(--m-ease) forwards;
 }
 
+/* styles.css 里有 `.btn.primary > *` 会把子元素拉回 relative，
+   这里用更高优先级把涟漪按回绝对定位，否则它会撑大按钮 */
+.btn.primary > .m-ripple,
+.btn > .m-ripple,
+.chip > .m-ripple,
+.nav-link > .m-ripple,
+.tab-btn > .m-ripple,
+.side-link > .m-ripple,
+.icon-btn > .m-ripple,
+.user-chip > .m-ripple,
+.seg-btn > .m-ripple {
+  position: absolute;
+  z-index: 0;
+}
+
 @keyframes m-ripple {
   to {
     transform: translate(-50%, -50%) scale(1);
@@ -189,7 +208,13 @@
   --my: 50%;
   transform: perspective(1000px) rotateX(var(--rx)) rotateY(var(--ry)) translateY(var(--ty));
   transition: transform 0.34s var(--m-ease), box-shadow 0.34s var(--m-ease), border-color 0.2s;
+}
+
+/* 只在指针真正落在卡片上时才提升为合成层：
+   整页 20+ 张卡片常驻 will-change 会吃光显存，是滚动卡顿的主因之一 */
+.book.is-tilting {
   will-change: transform;
+  transition: transform 0.08s linear, box-shadow 0.34s var(--m-ease), border-color 0.2s;
 }
 
 .book:hover {
@@ -197,10 +222,6 @@
   transform: perspective(1000px) rotateX(var(--rx)) rotateY(var(--ry)) translateY(var(--ty));
   box-shadow: 0 4px 10px rgba(33, 30, 25, 0.05), 0 22px 44px -22px rgba(33, 30, 25, 0.32);
   border-color: var(--accent-line);
-}
-
-.book.is-tilting {
-  transition: transform 0.08s linear, box-shadow 0.34s var(--m-ease), border-color 0.2s;
 }
 
 /* 聚光：指针位置亮起一层柔光 */
@@ -219,15 +240,14 @@
   opacity: 1;
 }
 
-/* 封面：悬停时像书一样微微翻开 */
+/* 封面：悬停时像书一样微微翻开（只用 transform，避免 filter 触发的整层重绘） */
 .book .cover {
-  transition: transform 0.5s var(--m-ease), filter 0.5s var(--m-ease);
+  transition: transform 0.5s var(--m-ease);
   transform-origin: left center;
 }
 
 .book:hover .cover {
   transform: rotateY(-9deg) translateX(2px);
-  filter: saturate(1.08) brightness(1.03);
 }
 
 .book:hover .cover-letter {
@@ -238,10 +258,11 @@
   transition: transform 0.6s var(--m-ease);
 }
 
-/* 面板聚光（后台、详情页） */
+/* 面板聚光（后台、详情页）：仅鼠标进入某个面板时才绘制，避免整页铺满渐变色块 */
 .panel {
   --mx: 50%;
   --my: 0%;
+  position: relative;
 }
 
 .panel::after {
@@ -253,14 +274,17 @@
   opacity: 0;
   transition: opacity 0.35s var(--m-ease);
   background: radial-gradient(420px circle at var(--mx) var(--my), var(--m-glow), transparent 72%);
+  display: none;
 }
 
-.panel {
-  position: relative;
-}
+@media (hover: hover) and (pointer: fine) {
+  .panel::after {
+    display: block;
+  }
 
-.panel:hover::after {
-  opacity: 1;
+  .panel:hover::after {
+    opacity: 1;
+  }
 }
 
 /* ------------------------------ 滚动揭示 ------------------------------ */

@@ -171,7 +171,7 @@ try {
   await nav(admin, '#/admin/books', '.table-wrap');
   await shot(admin, '15-admin-books');
 
-  await nav(admin, '#/admin/reviews', '.review-grid');
+  await nav(admin, '#/admin/reviews', '.review-grid, .empty');
   await shot(admin, '16-admin-reviews');
 
   await nav(admin, '#/admin/borrows', '.table-wrap, .empty');
@@ -199,17 +199,27 @@ try {
 
   /* ------------------- 4. 审批链路 ------------------- */
   await nav(admin, '#/admin/borrows', '.table-wrap, .empty');
-  await admin.click('[data-borrow-review]');
-  await admin.waitForSelector('#review-borrow');
-  await shot(admin, '23-approve-borrow-modal', { full: false });
-  await admin.click('#review-borrow');
-  await admin.waitForTimeout(1100);
+  // 重复跑脚本时上一轮的借阅可能已审批完，这里允许没有待审批项
+  if (await admin.locator('[data-borrow-review]').count()) {
+    await admin.click('[data-borrow-review]');
+    await admin.waitForSelector('#review-borrow');
+    await shot(admin, '23-approve-borrow-modal', { full: false });
+    await admin.click('#review-borrow');
+    await admin.waitForTimeout(1100);
+  } else {
+    console.log('⚠ 没有待审批借阅，跳过借阅审批操作');
+  }
 
-  await nav(admin, '#/admin/reviews', '.review-grid');
-  await admin.click('[data-review][data-approve="1"]');
-  await admin.waitForSelector('[data-yes]');
-  await admin.click('[data-yes]');
-  await admin.waitForTimeout(1100);
+  await nav(admin, '#/admin/reviews', '.review-grid, .empty');
+  // 重复跑脚本时上一轮的贡献可能已被审批，这里允许没有待审项
+  if (await admin.locator('[data-review][data-approve="1"]').count()) {
+    await admin.click('[data-review][data-approve="1"]');
+    await admin.waitForSelector('[data-yes]');
+    await admin.click('[data-yes]');
+    await admin.waitForTimeout(1100);
+  } else {
+    console.log('⚠ 没有待审贡献，跳过审批操作');
+  }
   await shot(admin, '24-admin-reviews-done');
 
   await nav(reader, '#/messages', '.msg-layout');

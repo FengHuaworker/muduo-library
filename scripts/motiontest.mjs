@@ -54,8 +54,17 @@ try {
   await page.waitForSelector('.hero', { timeout: 20000 });
   await page.waitForTimeout(1200);
   check('导航下划线已挂载', (await page.locator('.m-nav-ind.is-on').count()) === 1);
-  check('滚动揭示已应用', (await page.locator('.m-reveal').count()) > 0);
-  check('揭示元素已入场', (await page.locator('.m-reveal.is-in').count()) > 0);
+  // 入场结束后会摘掉 m-reveal（避免残留的 transition-delay 影响滚动），
+  // 这里只检查「视口内没有卡在隐藏状态的元素」：首屏外的元素要滚动才揭示，属正常
+  const stuck = await page.evaluate(() => {
+    const vh = window.innerHeight;
+    return Array.from(document.querySelectorAll('.page *')).filter((el) => {
+      if (getComputedStyle(el).opacity !== '0') return false;
+      const r = el.getBoundingClientRect();
+      return r.bottom > 0 && r.top < vh && r.height > 0;
+    }).length;
+  });
+  check('视口内无卡住的隐藏元素', stuck === 0, `stuck=${stuck}`);
   const vtSupported = await page.evaluate(() => typeof document.startViewTransition === 'function');
   check('浏览器支持 View Transitions', vtSupported);
   await page.screenshot({ path: path.join(OUT, 'm02-browse.png'), fullPage: true });
