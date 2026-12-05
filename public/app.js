@@ -325,7 +325,7 @@ const paint = (html) => {
       rollNumbers(app);
     });
   }
-  window.Motion?.afterPaint?.({ skipVisible: noEnter });
+  window.Motion?.afterPaint?.();
 };
 
 /* ------------------------------ 主题与动效 ------------------------------ */
@@ -885,7 +885,7 @@ async function viewLogin() {
     </section>
   </div>`;
 
-  window.Motion?.afterPaint?.({ skipVisible: noEnter });
+  window.Motion?.afterPaint?.();
   app.querySelector('.login')?.classList.add('view-enter');
   app.querySelectorAll('[data-theme-toggle]').forEach((btn) => btn.addEventListener('click', () => toggleTheme(btn)));
 

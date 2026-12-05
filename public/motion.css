@@ -301,25 +301,45 @@
   transform: none;
 }
 
-/* 转场结束后的内容落定：用独立的 translate 属性，
-   不与 .book 的 3D transform 抢同一个属性 */
-.m-settle {
-  animation: m-settle 0.48s var(--m-ease) backwards;
-  animation-delay: var(--sd, 0ms);
+/* 移动端：卡片只做淡入，不再位移。
+   页面整体已经有一次上浮，卡片再各自上浮就会像「连续抽两下」。 */
+@media (hover: none), (pointer: coarse), (max-width: 820px) {
+  .book {
+    animation: m-card-fade 0.38s var(--ease-out, ease) backwards !important;
+    animation-delay: calc(var(--i, 0) * 22ms) !important;
+  }
+
+  .meter > span {
+    animation: none !important;
+  }
 }
 
-/* 落定发生在转场之后，必须压过 .no-enter 对入场动画的禁用 */
-.no-enter .m-settle,
-.no-enter .book.m-settle,
-.no-enter .view-enter.m-settle {
-  animation: m-settle 0.48s var(--m-ease) backwards !important;
-  animation-delay: var(--sd, 0ms) !important;
-}
-
-@keyframes m-settle {
+@keyframes m-card-fade {
   from {
     opacity: 0;
-    translate: 0 22px;
+  }
+}
+
+/* 移动端整页入场：从半透明开始而不是透明。
+   桌面走 View Transition，动画由浏览器快照负责；
+   移动端禁用转场后由这条承担，万一动画被浏览器丢弃，
+   最差也只是半透明，不会整页白屏（起始 opacity: 0 会白）。
+   显式写出 to，并用 both 锁定结束状态。 */
+@media (hover: none), (pointer: coarse), (max-width: 820px) {
+  .view-enter {
+    animation: m-page-in-m 0.3s var(--ease-out, ease) both !important;
+  }
+}
+
+@keyframes m-page-in-m {
+  from {
+    opacity: 0.72;
+    translate: 0 8px;
+  }
+
+  to {
+    opacity: 1;
+    translate: 0 0;
   }
 }
 
@@ -736,10 +756,6 @@ html.m-theme-vt::view-transition-new(root) {
     opacity: 1;
     transform: none;
     transition: none;
-  }
-
-  .m-settle {
-    animation: none;
   }
 
   .book,

@@ -545,6 +545,7 @@ body.is-loading::before {
 
 .login {
   min-height: 100vh;
+  min-height: 100dvh;
   display: grid;
   grid-template-columns: 1.06fr 0.94fr;
 }
@@ -2291,6 +2292,7 @@ body.modal-open {
 
 .notice-page {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   align-items: center;

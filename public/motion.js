@@ -8,6 +8,11 @@
   const mqReduce = window.matchMedia('(prefers-reduced-motion: reduce)');
   const reduce = () => mqReduce.matches;
   const fine = () => window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  // 触摸设备 / 窄屏：不启用 View Transition。
+  // iOS Safari 上转场快照与动态地址栏、固定顶栏叠加时会出现白屏或整页抽动，
+  // 且移动端本来就只有一次转场能看清，收益远小于风险。
+  const isMobile = () =>
+    window.matchMedia('(hover: none), (pointer: coarse)').matches || window.innerWidth <= 820;
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -240,7 +245,7 @@
     '.notice-card',
   ].join(', ');
 
-  function mountReveal(skipVisible = false) {
+  function mountReveal() {
     if (reduce()) return;
     const io = ensureObserver();
     if (!io) return;
@@ -250,43 +255,13 @@
       el.dataset.mReveal = '1';
       const rect = el.getBoundingClientRect();
       const above = rect.top < window.innerHeight * 0.92;
-      // 转场驱动的渲染：首屏不挂揭示（否则会和转场叠成两次淡入），
-      // 交给转场结束后的 settleIn() 做统一落定；首屏之外仍按滚动揭示。
-      if (above && skipVisible) return;
-      el.style.setProperty('--rd', `${above ? Math.min(index++ * 55, 330) : 0}ms`);
+      // 首屏一律不挂揭示：页面本身已有入场动画（转场或 .view-enter），
+      // 再叠一层 opacity 0 -> 1 就是用户看到的「播放两次」。
+      // 揭示只负责滚动进来的后续内容。
+      if (above) return;
+      el.style.setProperty('--rd', `${Math.min(index++ * 55, 330)}ms`);
       el.classList.add('m-reveal');
       io.observe(el);
-    });
-  }
-
-  /* ------------------------------ 转场后落定 ------------------------------ */
-
-  // 转场只负责「整页滑入」；这一步在转场结束后让内容块错峰浮现，
-  // 形成「页面到位 → 内容落定」的两段节奏，而不是所有东西一起砸出来。
-  function settleIn() {
-    if (reduce()) return;
-    const surface = $('#app > .page, #app > .login, #app > .notice-page');
-    if (!surface) return;
-    // 这里的 root 已经是 .page 本身，选择器不能再带 .page 前缀
-    const items = $$(
-      '.hero, .toolbar, .chip-row, .cat-note, .panel, .stat-card, .book, .detail-block, .notice-card, .msg-layout, .admin-head',
-      surface
-    );
-    let i = 0;
-    items.forEach((el) => {
-      if (i >= 14) return;
-      const rect = el.getBoundingClientRect();
-      if (rect.top > window.innerHeight) return; // 屏幕外交给滚动揭示
-      el.style.setProperty('--sd', `${Math.min(i++ * 22, 176)}ms`);
-      el.classList.add('m-settle');
-      el.addEventListener(
-        'animationend',
-        () => {
-          el.classList.remove('m-settle');
-          el.style.removeProperty('--sd');
-        },
-        { once: true }
-      );
     });
   }
 
@@ -429,7 +404,7 @@
 
   async function transition(run, dir = 'fade') {
     const supported = typeof document.startViewTransition === 'function';
-    if (!supported || reduce() || document.body.classList.contains('modal-open')) return run();
+    if (!supported || reduce() || isMobile() || document.body.classList.contains('modal-open')) return run();
 
     if (activeTransition) {
       try {
@@ -438,6 +413,10 @@
         /* 已结束 */
       }
     }
+
+    // 旧快照带着原滚动位置，而新页总是从顶部开始；不先归位，
+    // 转场里就会出现一次「内容突然上移」的抽动。
+    if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
 
     const root = document.documentElement;
     const navCls = dir === 'fwd' ? 'm-nav-fwd' : dir === 'back' ? 'm-nav-back' : '';
@@ -508,7 +487,6 @@
       if (navCls) root.classList.remove(navCls);
       if (activeTransition === vt) activeTransition = null;
       clearCoverNames();
-      settleIn();
     }
   }
 
@@ -556,13 +534,12 @@
 
   /* ------------------------------ paint 后钩子 ------------------------------ */
 
-  function afterPaint(opts = {}) {
+  function afterPaint() {
     mountAmbient();
     syncTopbar();
     mountNavIndicator();
     decorateLogin();
-    // 转场驱动、或静默重画：首屏内容不该再走一次揭示淡入
-    mountReveal(opts.skipVisible || document.documentElement.classList.contains('m-vt'));
+    mountReveal();
 
     // 详情页封面接住共享元素
     const detailCover = $('.detail-cover .cover');
