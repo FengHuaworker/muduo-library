@@ -171,6 +171,32 @@ function cachePeek(path) {
   return getCache.get(path) || null;
 }
 
+/* ---------------------------- 站点配置快照 ---------------------------- */
+
+// /api/site 是整站渲染的前提。单独存一份到 localStorage：
+// 某次请求失败（边缘节点抖动、人机校验、弱网）时先用上次的配置进站，
+// 各页面数据再各自重试，不至于整站白屏在「无法连接站点」。
+const SITE_SNAPSHOT_KEY = 'bf-site-snapshot';
+
+function saveSiteSnapshot(data) {
+  try {
+    localStorage.setItem(SITE_SNAPSHOT_KEY, JSON.stringify({ data, ts: Date.now() }));
+  } catch {
+    /* 隐私模式不可写，忽略 */
+  }
+}
+
+function readSiteSnapshot() {
+  try {
+    const raw = localStorage.getItem(SITE_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.data?.site ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 // 写操作后只作废受影响的接口，并在后台把这几条重新拉一遍，
 // 这样既保证数据正确，又不会让下一次切页退回「等网络」
 const INVALIDATE_RULES = [
@@ -200,8 +226,15 @@ function invalidateFor(path) {
   }
 }
 
-async function api(path, { method = 'GET', body, fresh = false, ttl = GET_TTL } = {}) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function api(path, { method = 'GET', body, fresh = false, ttl = GET_TTL, retries } = {}) {
   const isGet = method === 'GET';
+  // GET 是幂等的：网络抖动、边缘节点 5xx 都自动重试，
+  // 避免一次瞬时故障就把用户甩到「无法连接站点」的白屏上。
+  // POST 不重试，防止重复提交。
+  const left = retries === undefined ? (isGet ? 2 : 0) : retries;
+
   if (isGet && !fresh) {
     // 缓存还在有效期内：直接用
     const cached = cacheRead(path, ttl);
@@ -213,12 +246,23 @@ async function api(path, { method = 'GET', body, fresh = false, ttl = GET_TTL } 
       return stale.data;
     }
   }
-  const res = await fetch(path, {
-    method,
-    headers: body ? { 'content-type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-    credentials: 'same-origin',
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      credentials: 'same-origin',
+    });
+  } catch {
+    if (left > 0) {
+      await sleep(left === 2 ? 320 : 760);
+      return api(path, { method, body, fresh, ttl, retries: left - 1 });
+    }
+    const error = new Error('网络连接失败');
+    error.network = true;
+    throw error;
+  }
   let data = {};
   try {
     data = await res.json();
@@ -226,6 +270,11 @@ async function api(path, { method = 'GET', body, fresh = false, ttl = GET_TTL } 
     data = {};
   }
   if (!res.ok) {
+    // 边缘节点偶发的 5xx / 522 值得再试一次；403（人机校验）、429（限流）不重试
+    if (left > 0 && res.status >= 500) {
+      await sleep(420);
+      return api(path, { method, body, fresh, ttl, retries: left - 1 });
+    }
     const error = new Error(data.error || `请求失败（${res.status}）`);
     error.status = res.status;
     error.code = data.code;
@@ -451,11 +500,16 @@ function warmCache({ force = false, onProgress } = {}) {
   // 第一阶段：站点配置与身份（决定后续要预热哪些页面）
   warmPromise = (async () => {
     let done = 0;
+    let siteError = null;
     const [siteData, meData] = await Promise.all([
-      api('/api/site', { fresh: force }).catch(() => null),
+      api('/api/site', { fresh: force }).catch((error) => {
+        siteError = error;
+        return null;
+      }),
       api('/api/me', { fresh: force }).catch(() => null),
     ]);
     applyWarmData(siteData, meData);
+    if (siteData?.site) saveSiteSnapshot(siteData);
     done += 2;
 
     // 第二阶段：按角色并行预热所有页面数据
@@ -475,7 +529,13 @@ function warmCache({ force = false, onProgress } = {}) {
       )
     );
 
-    if (!siteData && !state.site) throw new Error('无法读取站点配置');
+    if (!siteData && !state.site) {
+      // 请求失败时把底层原因带出去，页面才能给出准确的提示与重试建议
+      const error = new Error(siteError?.message || '无法读取站点配置');
+      error.status = siteError?.status;
+      error.network = siteError?.network;
+      throw error;
+    }
     return [siteData, meData, ...results];
   })()
     .finally(() => {
@@ -492,6 +552,7 @@ async function refreshSite({ fresh = false } = {}) {
   state.categories = data.categories;
   state.quota = data.quota;
   state.stats = data.stats;
+  saveSiteSnapshot(data);
   applyBranding();
   return data;
 }
@@ -2822,6 +2883,56 @@ function hideBoot() {
   }, 460);
 }
 
+// 启动失败时：能拿到历史配置就先让它进站；完全拿不到才显示可重试的错误页
+function recoverBoot(error) {
+  const snap = readSiteSnapshot();
+  if (snap) {
+    applyWarmData(snap, null);
+    applyTheme();
+    window.addEventListener('hashchange', navigate);
+    render().catch(() => {});
+    hideBoot();
+    toast('站点配置读取较慢，已用上次缓存进入', 'error');
+    return true;
+  }
+  showBootError(error);
+  return false;
+}
+
+function showBootError(error) {
+  const status = error?.status;
+  const retryable = error?.network || !status || status >= 500;
+  const message = error?.network
+    ? '网络连接失败，请检查网络后重试'
+    : status === 403
+    ? '访问被浏览器的安全校验拦截，请刷新页面或更换网络后重试'
+    : status === 429
+    ? '请求过于频繁，请稍等片刻再试'
+    : status >= 500
+    ? `站点服务暂时不可用（${status}），正在重试`
+    : error?.message || '暂时无法读取站点配置';
+  app.innerHTML = `<div class="notice-page"><div class="notice-card">
+    <h1>暂时连不上书舍</h1>
+    <p>${esc(message)}</p>
+    <p class="muted">${retryable ? '正在自动为你重试…' : '请稍后再试'}</p>
+    <button class="btn primary" id="boot-retry" style="margin-top:16px">重新连接</button>
+  </div></div>`;
+  applyTheme();
+  hideBoot();
+
+  document.getElementById('boot-retry')?.addEventListener('click', () => {
+    sessionStorage.removeItem('bf-auto-retry');
+    location.reload();
+  });
+
+  // 自动重试最多两次，避免在持续故障时无限刷新
+  const tries = Number(sessionStorage.getItem('bf-auto-retry') || 0);
+  if (retryable && tries < 2) {
+    sessionStorage.setItem('bf-auto-retry', String(tries + 1));
+    setTimeout(() => location.reload(), 2600);
+  }
+}
+
 async function boot() {
   applyTheme();
   showBoot('连接书舍…');
@@ -2855,8 +2966,7 @@ async function boot() {
     ]);
   } catch (error) {
     bootStatus.textContent = '连接失败';
-    app.innerHTML = `<div class="notice-page"><div class="notice-card"><h1>无法连接站点</h1><p>${esc(error.message)}</p></div></div>`;
-    hideBoot();
+    recoverBoot(error);
     return;
   }
   if (!state.site) {
@@ -2864,11 +2974,12 @@ async function boot() {
       await refreshSite();
     } catch (error) {
       bootStatus.textContent = '连接失败';
-      app.innerHTML = `<div class="notice-page"><div class="notice-card"><h1>无法连接站点</h1><p>${esc(error.message)}</p></div></div>`;
-      hideBoot();
+      recoverBoot(error);
       return;
     }
   }
+  // 正常进站：清掉自动重试计数
+  sessionStorage.removeItem('bf-auto-retry');
   applyBranding();
   applyTheme();
   window.addEventListener('hashchange', navigate);
