@@ -410,7 +410,9 @@
     let settled = false;
     let vt;
     try {
-      vt = document.startViewTransition(() => run());
+      // 明确告知渲染层「本次由转场驱动」：页面自身的淡入与卡片错峰要关掉，
+      // 否则转场一次 + 入场一次，看起来就是切页动画播了两遍。
+      vt = document.startViewTransition(() => run({ transition: true }));
     } catch {
       root.classList.remove('m-vt');
       return run();

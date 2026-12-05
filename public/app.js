@@ -254,20 +254,28 @@ function failToast(error) {
 }
 
 let quietPaint = false;
+// 关闭本次渲染的入场动画：
+// - 静默重画（后台数据更新）时不要打断阅读
+// - 由 View Transition 驱动的切换已经自带转场，再播一次就是「动画两次」
+let noEnter = false;
 
 const paint = (html) => {
   const scrollY = window.scrollY;
   app.innerHTML = html;
   const surface = app.querySelector('.page, .login, .notice-page');
-  // 静默重画（后台数据更新）不加入场动画、不滚回顶部，避免打断阅读
-  if (surface && !quietPaint) surface.classList.add('view-enter');
+  if (surface && !noEnter) surface.classList.add('view-enter');
+  // no-enter 会一并关掉卡片错峰、额度条生长等入场动画，
+  // 否则转场快照会把「动画起始帧」（透明、宽度 0）拍进去，转场结束后再播一遍
+  if (surface && noEnter) surface.classList.add('no-enter');
   bindTopbar();
   applyTheme();
-  if (quietPaint) window.scrollTo({ top: scrollY, behavior: 'instant' });
+  if (noEnter) window.scrollTo({ top: scrollY, behavior: 'instant' });
   else window.scrollTo({ top: 0, behavior: 'instant' });
-  requestAnimationFrame(() => {
-    rollNumbers(app);
-  });
+  if (!noEnter) {
+    requestAnimationFrame(() => {
+      rollNumbers(app);
+    });
+  }
   window.Motion?.afterPaint?.();
 };
 
@@ -622,9 +630,10 @@ document.addEventListener('click', () => {
   if (menu) menu.hidden = true;
 });
 
-async function render({ quiet = false } = {}) {
+async function render({ quiet = false, transition = false } = {}) {
   if (!state.site) return;
   quietPaint = quiet;
+  noEnter = quiet || transition;
   // 站点配置走缓存：命中时瞬时返回；未命中也不 await，先把页面画出来，
   // 配置在后台补（额度/维护状态的变化不影响本次渲染的骨架）
   refreshSite().catch(() => {});
@@ -659,6 +668,7 @@ async function render({ quiet = false } = {}) {
     failToast(error);
   } finally {
     quietPaint = false;
+    noEnter = false;
     document.body.classList.remove('is-loading');
     if (state.hideBootAfterRender) {
       state.hideBootAfterRender = false;
@@ -906,6 +916,9 @@ async function viewBrowse() {
   const showQuota = site.showQuota && quota.enabled;
 
   // 首次书架数据若已预热，直接一次性画出来（不再先骨架后内容地闪两次）
+  // 同时算一份内容签名，后续拿到同一份数据时跳过重绘，避免卡片入场动画重播
+  const gridSigOf = (data) =>
+    data.list.map((b) => `${b.id}:${b.available_copies}/${b.total_copies}`).join(',') + `|${data.total}`;
   const firstParams = new URLSearchParams({
     q: state.filters.q,
     cat: state.filters.cat,
@@ -981,6 +994,8 @@ async function viewBrowse() {
   const grid = document.getElementById('book-grid');
   const foot = document.getElementById('grid-foot');
   const note = document.getElementById('cat-note');
+  // 首屏若已用缓存画好，标记签名，让 loadBooks 不再重复写一遍
+  if (firstCached) grid.dataset.sig = gridSigOf(firstCached);
 
   const updateNote = () => {
     const cat = state.filters.cat ? catOf(state.filters.cat) : null;
@@ -1007,6 +1022,21 @@ async function viewBrowse() {
       ? `<span class="muted">共 ${data.total} 种图书</span>`
       : '';
 
+  const paintGrid = (data) => {
+    const sig = gridSigOf(data);
+    if (grid.dataset.sig === sig) return false; // 内容没变，不重绘（也就不会重播入场动画）
+    grid.dataset.sig = sig;
+    grid.innerHTML = gridHtmlOf(data);
+    return true;
+  };
+
+  const bindLoadMore = () => {
+    document.getElementById('load-more')?.addEventListener('click', () => {
+      state.filters.page += 1;
+      loadBooks(true);
+    });
+  };
+
   const loadBooks = async (append = false) => {
     const params = new URLSearchParams({
       q: state.filters.q,
@@ -1017,15 +1047,18 @@ async function viewBrowse() {
     const url = `/api/books?${params}`;
 
     if (!append) {
-      // 命中预热缓存就同步画好，不闪骨架屏
       const cached = cacheRead(url, GET_TTL);
       if (cached) {
+        // 缓存命中：直接画好就收工。再走一次 api() 拿到的还是同一份缓存，
+        // 白重绘一次会让卡片入场动画重播，看起来就是「动画两次」。
         state.books = cached;
-        grid.innerHTML = gridHtmlOf(cached);
+        paintGrid(cached);
         foot.innerHTML = footHtmlOf(cached, cached.list.length);
-      } else {
-        grid.innerHTML = skeletonCards();
+        bindLoadMore();
+        return;
       }
+      grid.innerHTML = skeletonCards();
+      grid.dataset.sig = '';
     }
 
     try {
@@ -1034,17 +1067,16 @@ async function viewBrowse() {
       if (append) {
         const before = grid.querySelectorAll('.book').length;
         grid.insertAdjacentHTML('beforeend', data.list.map((book, i) => bookCard(book, before + i)).join(''));
+        grid.dataset.sig = ''; // 追加后签名不再代表整列表
       } else {
-        grid.innerHTML = gridHtmlOf(data);
+        paintGrid(data);
       }
       const loaded = append ? grid.querySelectorAll('.book').length : data.list.length;
       foot.innerHTML = footHtmlOf(data, loaded);
-      document.getElementById('load-more')?.addEventListener('click', () => {
-        state.filters.page += 1;
-        loadBooks(true);
-      });
+      bindLoadMore();
     } catch (error) {
       grid.innerHTML = `<div class="empty">${icon('alert', 30)}<h3>加载失败</h3><p>${esc(error.message)}</p></div>`;
+      grid.dataset.sig = '';
     }
   };
 

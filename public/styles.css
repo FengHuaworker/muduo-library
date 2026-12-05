@@ -2444,6 +2444,17 @@ body.modal-open {
   animation: meter-in 0.9s var(--ease-out) backwards;
 }
 
+/* 静默重画 / View Transition 驱动时关闭全部入场动画。
+   转场会在 DOM 更新后立刻拍快照，动画的起始帧（透明度 0、宽度 0、scale 0.4）
+   一旦被拍进去，转场结束后元素才真正播完动画，就会表现为「动画播了两次」。 */
+.no-enter,
+.no-enter .view-enter,
+.no-enter .book,
+.no-enter .meter > span,
+.no-enter .nav-badge {
+  animation: none !important;
+}
+
 @keyframes meter-in {
   from {
     width: 0;
