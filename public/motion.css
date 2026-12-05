@@ -218,7 +218,7 @@
 }
 
 .book:hover {
-  --ty: -4px;
+  --ty: -7px;
   transform: perspective(1000px) rotateX(var(--rx)) rotateY(var(--ry)) translateY(var(--ty));
   box-shadow: 0 4px 10px rgba(33, 30, 25, 0.05), 0 22px 44px -22px rgba(33, 30, 25, 0.32);
   border-color: var(--accent-line);
@@ -247,11 +247,11 @@
 }
 
 .book:hover .cover {
-  transform: rotateY(-9deg) translateX(2px);
+  transform: rotateY(-14deg) translateX(3px);
 }
 
 .book:hover .cover-letter {
-  transform: translateX(-6px);
+  transform: translateX(-9px);
 }
 
 .cover-letter {
@@ -291,14 +291,36 @@
 
 .m-reveal {
   opacity: 0;
-  transform: translateY(16px);
-  transition: opacity 0.62s var(--m-ease), transform 0.62s var(--m-ease);
+  transform: translateY(24px);
+  transition: opacity 0.7s var(--m-ease), transform 0.7s var(--m-ease);
   transition-delay: var(--rd, 0ms);
 }
 
 .m-reveal.is-in {
   opacity: 1;
   transform: none;
+}
+
+/* 转场结束后的内容落定：用独立的 translate 属性，
+   不与 .book 的 3D transform 抢同一个属性 */
+.m-settle {
+  animation: m-settle 0.48s var(--m-ease) backwards;
+  animation-delay: var(--sd, 0ms);
+}
+
+/* 落定发生在转场之后，必须压过 .no-enter 对入场动画的禁用 */
+.no-enter .m-settle,
+.no-enter .book.m-settle,
+.no-enter .view-enter.m-settle {
+  animation: m-settle 0.48s var(--m-ease) backwards !important;
+  animation-delay: var(--sd, 0ms) !important;
+}
+
+@keyframes m-settle {
+  from {
+    opacity: 0;
+    translate: 0 22px;
+  }
 }
 
 /* ------------------------------ 页面转场 ------------------------------ */
@@ -330,11 +352,11 @@
    后退（回到上层）：反向。位移控制在 18px 内，只做「方向提示」，
    不做整页大幅滑动，避免眩晕。同级页签切换仍走上面的纯淡入。 */
 html.m-nav-fwd::view-transition-old(root) {
-  animation: m-vt-out-back 0.26s var(--m-ease) both;
+  animation: m-vt-out-back 0.3s var(--m-ease) both;
 }
 
 html.m-nav-fwd::view-transition-new(root) {
-  animation: m-vt-in-fwd 0.44s var(--m-ease) both;
+  animation: m-vt-in-fwd 0.5s var(--m-ease) both;
 }
 
 html.m-nav-back::view-transition-old(root) {
@@ -342,35 +364,35 @@ html.m-nav-back::view-transition-old(root) {
 }
 
 html.m-nav-back::view-transition-new(root) {
-  animation: m-vt-in-back 0.44s var(--m-ease) both;
+  animation: m-vt-in-back 0.5s var(--m-ease) both;
 }
 
 @keyframes m-vt-in-fwd {
   from {
     /* 完全不透明：新页压在旧页之上滑入，避免两层文字交叉发糊 */
     opacity: 1;
-    transform: translateX(24px) scale(0.996);
+    transform: translateX(72px) scale(0.978);
   }
 }
 
 @keyframes m-vt-out-back {
   to {
     opacity: 0;
-    transform: translateX(-14px) scale(0.99);
+    transform: translateX(-38px) scale(0.974);
   }
 }
 
 @keyframes m-vt-in-back {
   from {
     opacity: 1;
-    transform: translateX(-24px) scale(0.996);
+    transform: translateX(-72px) scale(0.978);
   }
 }
 
 @keyframes m-vt-out-fwd {
   to {
     opacity: 0;
-    transform: translateX(14px) scale(0.99);
+    transform: translateX(38px) scale(0.974);
   }
 }
 
@@ -714,6 +736,10 @@ html.m-theme-vt::view-transition-new(root) {
     opacity: 1;
     transform: none;
     transition: none;
+  }
+
+  .m-settle {
+    animation: none;
   }
 
   .book,

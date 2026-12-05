@@ -129,8 +129,8 @@
       const r = rectOf(btn);
       const dx = (e.x - (r.left + r.width / 2)) / (r.width / 2);
       const dy = (e.y - (r.top + r.height / 2)) / (r.height / 2);
-      btn.style.setProperty('--bx', `${(dx * 4).toFixed(2)}px`);
-      btn.style.setProperty('--by', `${(dy * 3).toFixed(2)}px`);
+      btn.style.setProperty('--bx', `${(dx * 6).toFixed(2)}px`);
+      btn.style.setProperty('--by', `${(dy * 5).toFixed(2)}px`);
     }
 
     // 图书卡片 3D
@@ -144,8 +144,8 @@
       const r = rectOf(card);
       const px = (e.x - r.left) / r.width;
       const py = (e.y - r.top) / r.height;
-      card.style.setProperty('--rx', `${((0.5 - py) * 9).toFixed(2)}deg`);
-      card.style.setProperty('--ry', `${((px - 0.5) * 11).toFixed(2)}deg`);
+      card.style.setProperty('--rx', `${((0.5 - py) * 13).toFixed(2)}deg`);
+      card.style.setProperty('--ry', `${((px - 0.5) * 16).toFixed(2)}deg`);
       card.style.setProperty('--mx', `${(px * 100).toFixed(1)}%`);
       card.style.setProperty('--my', `${(py * 100).toFixed(1)}%`);
     }
@@ -240,7 +240,7 @@
     '.notice-card',
   ].join(', ');
 
-  function mountReveal() {
+  function mountReveal(skipVisible = false) {
     if (reduce()) return;
     const io = ensureObserver();
     if (!io) return;
@@ -250,9 +250,43 @@
       el.dataset.mReveal = '1';
       const rect = el.getBoundingClientRect();
       const above = rect.top < window.innerHeight * 0.92;
+      // 转场驱动的渲染：首屏不挂揭示（否则会和转场叠成两次淡入），
+      // 交给转场结束后的 settleIn() 做统一落定；首屏之外仍按滚动揭示。
+      if (above && skipVisible) return;
       el.style.setProperty('--rd', `${above ? Math.min(index++ * 55, 330) : 0}ms`);
       el.classList.add('m-reveal');
       io.observe(el);
+    });
+  }
+
+  /* ------------------------------ 转场后落定 ------------------------------ */
+
+  // 转场只负责「整页滑入」；这一步在转场结束后让内容块错峰浮现，
+  // 形成「页面到位 → 内容落定」的两段节奏，而不是所有东西一起砸出来。
+  function settleIn() {
+    if (reduce()) return;
+    const surface = $('#app > .page, #app > .login, #app > .notice-page');
+    if (!surface) return;
+    // 这里的 root 已经是 .page 本身，选择器不能再带 .page 前缀
+    const items = $$(
+      '.hero, .toolbar, .chip-row, .cat-note, .panel, .stat-card, .book, .detail-block, .notice-card, .msg-layout, .admin-head',
+      surface
+    );
+    let i = 0;
+    items.forEach((el) => {
+      if (i >= 14) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.top > window.innerHeight) return; // 屏幕外交给滚动揭示
+      el.style.setProperty('--sd', `${Math.min(i++ * 22, 176)}ms`);
+      el.classList.add('m-settle');
+      el.addEventListener(
+        'animationend',
+        () => {
+          el.classList.remove('m-settle');
+          el.style.removeProperty('--sd');
+        },
+        { once: true }
+      );
     });
   }
 
@@ -412,10 +446,12 @@
     if (navCls) root.classList.add(navCls);
     let settled = false;
     let vt;
+    let updateDone = null;
     try {
       // 明确告知渲染层「本次由转场驱动」：页面自身的淡入与卡片错峰要关掉，
       // 否则转场一次 + 入场一次，看起来就是切页动画播了两遍。
-      vt = document.startViewTransition(() => run({ transition: true }));
+      updateDone = run({ transition: true });
+      vt = document.startViewTransition(() => updateDone);
     } catch {
       root.classList.remove('m-vt');
       if (navCls) root.classList.remove(navCls);
@@ -428,28 +464,51 @@
     vt.ready.catch(() => {});
     vt.updateCallbackDone.catch(() => {});
 
-    // 慢网络保护：旧页面在转场期间是一张静态快照，超过 600ms 还没拿到数据就
-    // 跳过动画，交回普通渲染与顶部进度条，避免用户盯着冻住的一帧干等。
-    const guard = setTimeout(() => {
+    // 慢网络保护：
+    // 旧页面在转场期间是一张静态快照，数据迟迟不到就会一直冻着。
+    // 但动画时长必须从「数据就绪」开始算——之前从转场开始就计时 600ms，
+    // 线上一次接口往返就要 300ms，动画常播到一半被 skipTransition 掐掉，
+    // 看起来就像「切页没动画」。
+    let guard = 0;
+    const hardStop = setTimeout(() => {
       if (settled) return;
       try {
         vt.skipTransition();
       } catch {
         /* 忽略 */
       }
-    }, 600);
+    }, 2500);
+
+    vt.updateCallbackDone
+      .then(() => {
+        // 页面已经画好，此时再给动画留足 900ms，保证滑入能完整播完
+        guard = setTimeout(() => {
+          if (settled) return;
+          try {
+            vt.skipTransition();
+          } catch {
+            /* 忽略 */
+          }
+        }, 900);
+      })
+      .catch(() => {});
 
     try {
       await vt.finished;
     } catch {
       /* 被跳过或中断时仍要保证业务渲染完成 */
     } finally {
+      // skipTransition 时 finished 会提前 resolve，DOM 可能还没更新完；
+      // 落定动画必须等页面的异步数据渲染结束，否则会漏掉列表项
+      if (updateDone) await updateDone.catch(() => {});
       settled = true;
       clearTimeout(guard);
+      clearTimeout(hardStop);
       root.classList.remove('m-vt');
       if (navCls) root.classList.remove(navCls);
       if (activeTransition === vt) activeTransition = null;
       clearCoverNames();
+      settleIn();
     }
   }
 
@@ -497,12 +556,13 @@
 
   /* ------------------------------ paint 后钩子 ------------------------------ */
 
-  function afterPaint() {
+  function afterPaint(opts = {}) {
     mountAmbient();
     syncTopbar();
     mountNavIndicator();
     decorateLogin();
-    mountReveal();
+    // 转场驱动、或静默重画：首屏内容不该再走一次揭示淡入
+    mountReveal(opts.skipVisible || document.documentElement.classList.contains('m-vt'));
 
     // 详情页封面接住共享元素
     const detailCover = $('.detail-cover .cover');
