@@ -374,7 +374,13 @@
     }
     activeTransition = vt;
 
-    // 慢网络保护：超过 900ms 仍未完成就跳过动画，避免旧页面被冻结成静态快照
+    // ready / updateCallbackDone 在转场被跳过时都会 reject，必须各自兜住，
+    // 否则会成为未处理的 Promise 拒绝并在控制台报 "Transition was skipped"。
+    vt.ready.catch(() => {});
+    vt.updateCallbackDone.catch(() => {});
+
+    // 慢网络保护：旧页面在转场期间是一张静态快照，超过 600ms 还没拿到数据就
+    // 跳过动画，交回普通渲染与顶部进度条，避免用户盯着冻住的一帧干等。
     const guard = setTimeout(() => {
       if (settled) return;
       try {
@@ -382,7 +388,7 @@
       } catch {
         /* 忽略 */
       }
-    }, 900);
+    }, 600);
 
     try {
       await vt.finished;
